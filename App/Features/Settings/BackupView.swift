@@ -43,7 +43,8 @@ struct BackupView: View {
                 if let restored { restoreCompletion(restored) }
                 else { backupForm }
             }
-            .navigationTitle("バックアップ")
+            .navigationTitle("データとバックアップ")
+            .navigationBarTitleDisplayMode(.inline)
             .onAppear { store.refreshSnapshots() }
             .toolbar { Button("閉じる") { dismiss() }.disabled(busy) }
             .interactiveDismissDisabled(working)
@@ -84,6 +85,10 @@ struct BackupView: View {
     }
     private var backupForm: some View {
         Form {
+            Section("タイピング回答") {
+                NavigationLink("回答の保存設定") { TypedAnswerSettingsView(store: store) }
+                    .accessibilityIdentifier("typedAnswerSettings")
+            }
             Section {
                 Toggle("自動バックアップ", isOn: Binding(get: { store.snapshotPolicy.enabled }, set: {
                     var value = store.snapshotPolicy; value.enabled = $0; store.setSnapshotPolicy(value)

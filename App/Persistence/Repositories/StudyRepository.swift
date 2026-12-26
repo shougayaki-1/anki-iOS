@@ -1057,8 +1057,7 @@ final class StudyRepository {
                 if empty.continuation == nil, progress?.customStudy == nil,
                    mode != .review || progress?.followsRecommendation == true,
                    counts.eligibleNew > 0 && counts.newRemaining == 0 {
-                    let used = Set(pool.logs.filter { $0.wasNew && day.start <= $0.reviewedAt && $0.reviewedAt < day.end }.map(\.cardID)).count
-                    empty.deckLimitReached = used < settings.dailyNewLimit
+                    empty.limitingDeckIDs = counts.limitingDeckIDs
                     if !empty.suggestsSettings {
                         empty.suggestsSettings = true
                         empty.message += empty.deckLimitReached ? "デッキまたは親デッキの新規上限に達しました。" : "今日の新規上限（\(settings.dailyNewLimit)枚）に達しました。"
@@ -1102,7 +1101,7 @@ final class StudyRepository {
         let global = builder.counts(cards: pool.cards, logs: logs, settings: settings, now: now)
         let day = StudyDay(calendar: calendar, startHour: settings.dayStartHour).interval(containing: now)
         let globalUsed = Set(logs.filter { $0.wasNew && $0.reviewedAt >= day.start && $0.reviewedAt < day.end }.map(\.cardID)).count
-        let capMessage = counts.eligibleNew > 0 && globalUsed < settings.dailyNewLimit ? "デッキまたは親デッキの新規上限に達しました。ライブラリのデッキ行の「…」→「デッキを編集」で確認できます。" : "今日の新規学習は上限（\(settings.dailyNewLimit)枚）に達しました。設定 > 学習で変更できます。"
+        let capMessage = counts.eligibleNew > 0 && globalUsed < settings.dailyNewLimit ? "デッキまたは親デッキの新規上限に達しました。ライブラリのデッキ行の「…」→「デッキを編集」で確認できます。" : "今日の新規学習は上限（\(settings.dailyNewLimit)枚）に達しました。「学習ペース」で変更できます。"
         let remaining = "未学習カードはあと\(global.totalNew)枚（全デッキ・停止中を除く）。現在の学習対象内は\(counts.totalNew)枚です。"
         if short != nil {
             return ReviewEmptyState(reason: .waiting, title: "今出題できるカードはありません",

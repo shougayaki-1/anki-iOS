@@ -1018,6 +1018,8 @@ final class StudyRepositoryTests: XCTestCase {
         try repo.start(mode: .new, now: now)
         try revealAndGrade(repo, grade: .good, date: now)
         XCTAssertEqual(try repo.homeSnapshot(now: now).counts.newRemaining, 0)
+        XCTAssertEqual(try repo.homeSnapshot(now: now).counts.limitingDeckIDs, [parent])
+        XCTAssertEqual(try repo.presentation(now: now)?.emptyState?.limitingDeckIDs, [parent])
         XCTAssertTrue(try repo.presentation(now: now)?.emptyState?.message.contains("デッキまたは親デッキ") == true)
         let bytes = try repo.cards().map(\.fsrsPayload)
         try repo.saveDeckLearning(DeckLearningOverride(deckID: child, newLimit: 2, retention: nil))
@@ -1487,6 +1489,48 @@ final class StudyRepositoryTests: XCTestCase {
         XCTAssertEqual(store.settings.dailyNewLimit, 500)
         XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
         XCTAssertNotNil(store.failure)
+
+        store.failure = nil
+        repo.save = { context in
+            try context.save()
+            // Simulate an unrelated read failure after the new limit was committed.
+            try context.fetch(FetchDescriptor<ExtraPreferences>()).first?.payload = Data()
+            try context.save()
+        }
+        XCTAssertTrue(store.updateSettings { $0.dailyNewLimit = 200 })
+        XCTAssertEqual(store.settings.dailyNewLimit, 200)
+        XCTAssertEqual(try repo.context.fetch(FetchDescriptor<StudyPreferences>()).first?.dailyNewLimit, 200)
+        XCTAssertTrue(store.failure?.contains("保存しましたが") == true)
+        XCTAssertNotNil(store.homeFailure)
+    }
+
+    func testSettingsThatDoNotAffectEligibilityReuseProjectionAndCommitOnlyChanges() throws {
+        let store = try StudyStore(container: PersistenceController.makeStudyContainer(inMemory: true), clock: { self.now })
+        let repo = store.repository
+        try create(repo)
+        try store.reload()
+        let projections = repo.queueProjectionCount
+        var saves = 0
+        repo.save = { saves += 1; try $0.save() }
+        for _ in 0..<2 {
+            XCTAssertTrue(store.updateSettings { $0.desiredRetention = 0.97 })
+            XCTAssertTrue(store.updateSettings { $0.reviewAppearance.gesturesEnabled = true })
+            store.changeSessionAnswerLimit(0)
+            store.changeSessionResponseMode(.typing)
+        }
+        store.refreshHome()
+        XCTAssertEqual(saves, 4)
+        XCTAssertEqual(repo.queueProjectionCount, projections)
+        XCTAssertEqual(try repo.options().sessionAnswerLimit, 0)
+        XCTAssertEqual(try repo.options().sessionResponseMode, .typing)
+        XCTAssertEqual(store.homeRecommendation?.responseMode, .typing)
+        repo.save = { _ in throw Failure.save }
+        store.changeSessionAnswerLimit(30)
+        store.changeSessionResponseMode(.mental)
+        XCTAssertFalse(store.updateSettings { $0.desiredRetention = 0.8 })
+        XCTAssertEqual(store.settings.desiredRetention, 0.97)
+        XCTAssertEqual(store.sessionAnswerLimit, 0)
+        XCTAssertEqual(store.sessionResponseMode, .typing)
     }
 
     func testRetentionEditsPreserveScheduleAndHistory() throws {
@@ -2852,6 +2896,7 @@ extension StudyRepositoryTests {
         XCTAssertNil(blocked.continuation)
         XCTAssertTrue(blocked.suggestsSettings)
         XCTAssertFalse(blocked.deckLimitReached)
+        XCTAssertTrue(blocked.limitingDeckIDs.isEmpty)
         let before = try BackupData.capture(repo).canonical()
         XCTAssertThrowsError(try repo.startAnotherSession(now: now, expecting: oldOffer))
         XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
@@ -2859,6 +2904,7 @@ extension StudyRepositoryTests {
         try repo.updateSettings(settings)
         try repo.saveDeckLearning(DeckLearningOverride(deckID: deck, newLimit: 0))
         XCTAssertEqual(try repo.presentation(now: now)?.emptyState?.deckLimitReached, true)
+        XCTAssertEqual(try repo.presentation(now: now)?.emptyState?.limitingDeckIDs, [deck])
         let dueResult = try XCTUnwrap(repo.presentation(now: due))
         XCTAssertEqual(dueResult.sessionProgressLabel, "今回 1 / 1枚")
         let review = try XCTUnwrap(dueResult.emptyState?.continuation)

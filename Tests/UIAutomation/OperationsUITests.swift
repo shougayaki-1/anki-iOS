@@ -109,6 +109,7 @@ final class OperationsUITests: XCTestCase {
         }
         let app = launch(); create(app)
         tab(app, "設定").tap()
+        app.buttons["settingsNotifications"].tap()
         let toggle = app.switches["notificationToggle"]
         scrollTo(toggle, in: app)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -126,10 +127,11 @@ final class OperationsUITests: XCTestCase {
         waitForExpectations(timeout: 15)
         attach(app, name: "Phase4-notification-reservations")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        expectation(for: NSPredicate(format: "label CONTAINS %@", "0件"), evaluatedWith: count)
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: count)
         waitForExpectations(timeout: 10)
         app.terminate(); app.launch()
         XCTAssertTrue(tab(app, "設定").waitForExistence(timeout: 15)); tab(app, "設定").tap()
+        app.buttons["settingsNotifications"].tap()
         scrollTo(toggle, in: app); XCTAssertEqual(toggle.value as? String, "0")
     }
     func testActualDueNotificationDeliveryAndTapReturnsHome() throws {
@@ -146,6 +148,7 @@ final class OperationsUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(tab(app, "設定").waitForExistence(timeout: 15))
         tab(app, "設定").tap()
+        app.buttons["settingsNotifications"].tap()
         let toggle = app.switches["notificationToggle"]
         scrollTo(toggle, in: app)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -184,11 +187,12 @@ final class OperationsUITests: XCTestCase {
         app.buttons["revealAnswer"].tap(); app.buttons["grade-4"].tap(); app.buttons["pauseStudy"].tap()
         tab(app, "設定").tap(); scrollTo(toggle, in: app)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        expectation(for: NSPredicate(format: "label CONTAINS %@", "0件"), evaluatedWith: count)
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: count)
         waitForExpectations(timeout: 15)
         app.terminate(); app.launch()
         XCTAssertTrue(tab(app, "設定").waitForExistence(timeout: 15))
-        tab(app, "設定").tap(); scrollTo(toggle, in: app)
+        tab(app, "設定").tap(); app.buttons["settingsNotifications"].tap()
+        scrollTo(toggle, in: app)
         XCTAssertEqual(toggle.value as? String, "0")
         #endif
     }

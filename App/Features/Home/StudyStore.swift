@@ -136,6 +136,7 @@ final class StudyStore {
         switch homePrimaryAction { case .start, .resume: return true; default: return false }
     }
     var selectedTab = 0
+    var settingsPath: [SettingsRoute] = []
     var dataRevision = 0
     var mediaDisplayNamespace = UUID()
     var achievementProgress: AchievementProgress?
@@ -485,12 +486,30 @@ final class StudyStore {
 
     @discardableResult
     func updateSettings(_ edit: (inout StudySettings) -> Void) -> Bool {
-        var value = settings
+        let previous = settings
+        var value = previous
         edit(&value)
+        guard previous != value else { return true }
+        let cached = reusableHomeCards
         do { try repository.updateSettings(value) }
         catch { failure = error.localizedDescription; return false }
         // Publish the committed settings even if a later screen refresh fails.
         settings = value
+        if previous.dailyNewLimit == value.dailyNewLimit, previous.dailyGoal == value.dailyGoal,
+           previous.dayStartHour == value.dayStartHour, previous.siblingBuryEnabled == value.siblingBuryEnabled {
+            // Appearance, speech and feedback don't change queue eligibility. Retention
+            // affects future grades only. Preserve only a known-current projection.
+            if let cached { homeCards = (ObjectIdentifier(repository), repository.mutationRevision, cached) }
+            if previous.notification != value.notification { scheduleNotifications(cards: cached) }
+            if previous.desiredRetention != value.desiredRetention {
+                statisticsTask?.cancel()
+                statisticsGeneration += 1
+                statisticsLoading = false
+                statistics = nil
+                if selectedTab == 2 { refreshStatistics() }
+            }
+            return true
+        }
         do { try reload() }
         catch {
             homeFailure = error.localizedDescription
@@ -522,21 +541,47 @@ final class StudyStore {
         case .mixed: return counts.due + counts.newRemaining
         }
     }
+    private var reusableHomeCards: [QueueCard]? {
+        guard let cached = homeCards, cached.repository == ObjectIdentifier(repository),
+              cached.revision == repository.mutationRevision, !repository.context.hasChanges else { return nil }
+        return cached.cards
+    }
     func changeSessionResponseMode(_ mode: SessionResponseMode) {
-        perform {
+        guard sessionResponseMode != mode, flushTypedDraft() else { return }
+        let cached = reusableHomeCards
+        do {
             var saved = try repository.options()
             saved.sessionResponseMode = mode
             try repository.updateOptions(saved)
+        } catch { failure = error.localizedDescription; return }
+        sessionResponseMode = mode
+        // Update the next start only. Rebuilding/resuming the active draft here
+        // could expose a different scope and disturb an interrupted session.
+        do {
+            let now = clock()
+            let cards = try cached ?? repository.queueCards()
+            let logs = try repository.todayQueueLogs(cards: cards, settings: settings, now: now)
+            let snapshot = try repository.homeSnapshot(now: now, cards: cards, logs: logs)
+            homeCards = (ObjectIdentifier(repository), repository.mutationRevision, cards)
+            applyHomeSnapshot(snapshot)
+            publishWidget(snapshot, force: false, cards: cards, logs: logs)
+        } catch {
+            homeFailure = error.localizedDescription
+            failure = "回答形式は保存しましたが、ホームを更新できません。再表示してください。\n" + error.localizedDescription
         }
     }
 
     func changeSessionAnswerLimit(_ limit: Int) {
         guard [0, 10, 20, 30].contains(limit) else { failure = "回答数を選択し直してください。"; return }
-        perform {
+        guard limit != sessionAnswerLimit, flushTypedDraft() else { return }
+        let cached = reusableHomeCards
+        do {
             var saved = try repository.options()
             saved.sessionAnswerLimit = limit
             try repository.updateOptions(saved)
-        }
+            sessionAnswerLimit = limit
+            if let cached { homeCards = (ObjectIdentifier(repository), repository.mutationRevision, cached) }
+        } catch { failure = error.localizedDescription }
     }
 
     var homePrimaryAction: HomePrimaryAction {
@@ -868,10 +913,12 @@ final class StudyStore {
         } catch { scheduleNotifications(); throw error }
     }
     func setNotificationEnabled(_ enabled: Bool) async {
+        let original = repository
         do {
             if enabled { _ = try await notifications.enablePermission() }
-            var value = settings; value.notification.enabled = enabled
-            perform { try repository.updateSettings(value) }
+            guard original === repository, !Task.isCancelled else { return }
+            if settings.notification.enabled == enabled { scheduleNotifications(cards: reusableHomeCards) }
+            else { updateSettings { $0.notification.enabled = enabled } }
         } catch { notificationFailure = error.localizedDescription }
     }
     func scheduleNotifications() { scheduleNotifications(cards: nil) }

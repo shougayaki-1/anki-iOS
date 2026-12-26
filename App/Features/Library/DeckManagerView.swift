@@ -177,7 +177,7 @@ struct DeckEditorView: View {
         }
         .disabled(store.snapshotWorking)
         .interactiveDismissDisabled(store.snapshotWorking)
-        .navigationBarBackButtonHidden(store.snapshotWorking)
+        .navigationBarBackButtonHidden()
         .navigationTitle(deckID == nil ? "デッキ追加" : "デッキ編集")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

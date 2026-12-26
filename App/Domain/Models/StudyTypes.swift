@@ -168,6 +168,7 @@ struct HomeCounts: Equatable {
     var answerCount = 0
     var eligibleNew = 0
     var suspendedNew = 0
+    var limitingDeckIDs: Set<UUID> = []
 }
 
 struct HomeSnapshot: Equatable {
@@ -308,7 +309,8 @@ struct ReviewEmptyState: Equatable {
     var continuation: StudyContinuation?
     var nextRefresh: Date?
     var suggestsSettings = false
-    var deckLimitReached = false
+    var limitingDeckIDs: Set<UUID> = []
+    var deckLimitReached: Bool { !limitingDeckIDs.isEmpty }
     var suggestsScopeChange = false
     var canRetry = false
 }
