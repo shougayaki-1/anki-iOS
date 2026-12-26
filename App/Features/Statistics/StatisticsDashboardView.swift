@@ -611,26 +611,34 @@ struct StudyInsightEvidenceView: View {
             VStack(alignment: .leading, spacing: 20) {
                 DashboardCard(title: insight.title, subtitle: scope) {
                     Text(insight.explanation)
-                    Text("参考期間：" + insight.start.formatted(.dateTime.year().month().day().hour().minute()) + "〜" + insight.end.formatted(.dateTime.year().month().day().hour().minute()))
+                    let exclusive = insight.rule == .volume || insight.rule == .forecastPeak
+                    Text("参考期間 " + insight.start.formatted(.dateTime.year().month().day().hour().minute()) + "〜" + insight.end.formatted(.dateTime.year().month().day().hour().minute()) + (exclusive ? "未満" : ""))
                         .font(.caption).foregroundStyle(.secondary)
                     Text("タップ時の集計結果です。最新の結果は記録画面の更新で確認できます。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 evidence
+                DisclosureGroup("気づきの選び方") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("概要には原則1件を表示します。ほかの候補は学習の詳細で確認できます。")
+                        Text("当日の連続学習の節目、週の半数以上が1日に集中する7枚以上の復習、目標と10ポイント以上離れた実測保持率、学習枚数の増加、その他の復習の偏り、その他の実測保持率の順に表示します。")
+                        Text("復習の偏りは1日に2枚以上、かつ7日間の平均の2倍以上ある場合です。同数なら早い日を選びます。保持率と目標は表示した整数の割合で比べます。")
+                    }.padding(.top, 8).font(.footnote).foregroundStyle(.secondary)
+                }.font(.subheadline)
             }.padding(20)
         }.background(Color(.systemGroupedBackground)).navigationTitle("気づきの根拠").navigationBarTitleDisplayMode(.inline)
     }
     @ViewBuilder private var evidence: some View {
         switch insight.evidence {
         case .volume(let comparison):
-            DashboardCard(title: "同じ長さの期間で比較", subtitle: "期間内のユニークCard ID数") {
+            DashboardCard(title: "同じ長さの期間で比較", subtitle: "各期間で学習した異なるカードの枚数") {
                 Chart {
                     BarMark(x: .value("期間", "前の期間"), y: .value("枚数", comparison.previous))
                     BarMark(x: .value("期間", "直近の期間"), y: .value("枚数", comparison.recent)).foregroundStyle(.teal)
                 }.frame(height: 180)
                 Text("前の期間：\(comparison.previous)枚（" + interval(comparison.previousStart, comparison.recentStart) + "）")
                 Text("直近の期間：\(comparison.recent)枚（" + interval(comparison.recentStart, comparison.end) + "）")
-                Text("各期間で同じカードへの回答は1枚と数えます。今日の未完了の学習日は除外し、両期間より前から記録がある場合だけ比較します。記録の削除後は残っている記録で再集計します。")
+                Text("各期間で同じカードへの回答は1枚と数えます。今日の未完了の学習日は除外し、前の期間の初日かそれ以前から記録がある場合だけ比較します。記録の削除後は残っている記録で再集計します。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         case .forecast(let days, let peak):
@@ -652,13 +660,13 @@ struct StudyInsightEvidenceView: View {
                     BarMark(x: .value("種類", "設定目標"), y: .value("割合", target))
                 }.chartYScale(domain: 0...1).frame(height: 180)
                 Text("成功：\(retention.successes) / \(retention.trials)試行・対象カード\(retention.cardIDs.count)枚")
-                Text("回答前がReview状態の、各カード・学習日の最初の回答だけが対象です。Hard / Good / Easyを成功とし、Againを含む全対象試行が分母です。20試行未満や複数の設定目標が混在する対象では表示しません。目標は現在の設定で、過去の設定やFSRS推定値ではありません。")
+                Text("回答前がReview状態の、各カード・学習日の最初の回答だけが対象です。Hard / Good / Easyを成功とし、Againを含む全対象試行が分母です。20試行未満、目標が複数ある場合や現在の目標を特定できない回答がある場合は比較しません。目標は現在の設定で、過去の設定やFSRS推定値ではありません。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         case .streak(let days, let cards, let date):
             DashboardCard(title: "連続学習の節目", subtitle: "全デッキ共通") {
                 Text("\(days)日連続・" + date.formatted(.dateTime.month().day()) + "は\(cards)枚")
-                Text("1回以上の保存済み回答がある学習日を連続で数えます。今日も学習し、3 / 7 / 14 / 30 / 100日になった当日だけ表示します。Undo・削除後は残る回答で再集計します。")
+                Text("1回以上の保存済み回答がある学習日を連続で数えます。今日も学習し、3 / 7 / 14 / 30 / 100日になった当日に、絞り込みをしていないときだけ表示します。Undo・削除後は残る回答で再集計します。")
                     .font(.caption).foregroundStyle(.secondary)
                 NavigationLink("日ごとの回答・達成履歴を確認") { AchievementHistoryView(store: store) }
             }

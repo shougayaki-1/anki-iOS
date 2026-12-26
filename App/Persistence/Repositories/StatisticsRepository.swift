@@ -185,14 +185,15 @@ actor StatisticsReader {
             }
         }
         let scopedLogs = material.logs.filter { included($0.deckID, $0.tagIDs) }
-        let targetDecks = Set(material.cards.filter { included($0.deckID, $0.tagIDs) && !$0.isSuspended }.compactMap(\.deckID))
+        let targetDecks = Set(active.compactMap(\.deckID)).filter { material.targets[$0] != nil }
         report.memory = MemoryAnalysis.calculate(cards: memoryCards, logs: scopedLogs,
             targets: targetDecks.compactMap { material.targets[$0] }, now: now,
-            calendar: calendar, startHour: startHour)
+            calendar: calendar, startHour: startHour, targetDeckIDs: targetDecks)
         report.achievements = try achievements(material: material, now: now, calendar: calendar,
                                                startHour: startHour, day: day)
         for days in [0, 7, 30, 90] {
-            report.insights[days] = StudyInsight.generate(stats: report, days: days, now: now, calendar: calendar, startHour: startHour)
+            report.insights[days] = StudyInsight.generate(stats: report, days: days, now: now,
+                calendar: calendar, startHour: startHour, includeGlobal: scope == LearningScope())
         }
         try Task.checkCancellation()
         return report

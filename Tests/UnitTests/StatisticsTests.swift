@@ -78,38 +78,90 @@ final class StatisticsTests: XCTestCase {
     private func insights(_ stats: StudyStatistics, days: Int = 7) -> [StudyInsight] {
         StudyInsight.generate(stats: stats, days: days, now: insightNow, calendar: insightCalendar, startHour: 4)
     }
-    func testInsightsRequireEvidenceAndReserveUsefulAndGrowthSlots() {
-        XCTAssertTrue(insights(insightStats()).isEmpty)
+    func testInsightsRankMilestonesConcentrationAndRetentionDeterministically() {
         var stats = insightStats()
         let today = StudyDay(calendar: insightCalendar, startHour: 4).interval(containing: insightNow).start
-        stats.scheduledDays = (0..<7).map { offset in
-            let start = insightCalendar.date(byAdding: .day, value: offset, to: today)!
-            return ForecastDay(start: start, end: insightCalendar.date(byAdding: .day, value: 1, to: start)!, scheduled: offset == 2 || offset == 4 ? 42 : 0)
+        func schedule(_ counts: [Int]) -> [ForecastDay] {
+            counts.enumerated().map { offset, count in
+                let start = insightCalendar.date(byAdding: .day, value: offset, to: today)!
+                return ForecastDay(start: start, end: insightCalendar.date(byAdding: .day, value: 1, to: start)!, scheduled: count)
+            }
         }
-        XCTAssertEqual(insights(stats).map(\.rule), [.forecastPeak])
-        if case .forecast(_, let peak) = insights(stats)[0].evidence { XCTAssertEqual(peak, stats.scheduledDays[2].start) } else { XCTFail() }
-        stats.comparisons[7] = StudyVolumeComparison(days: 7, previousStart: today.addingTimeInterval(-14 * 86400), recentStart: today.addingTimeInterval(-7 * 86400), end: today, previous: 0, recent: 5)
-        let memory = MemoryAnalysis.calculate(cards: [], logs: [], targets: [0.9], now: insightNow, calendar: insightCalendar, startHour: 4)
-        stats.memory = MemoryAnalysis(generatedAt: insightNow, distributions: memory.distributions,
-            retention: [ObservedRetention(days: 7, start: today, end: insightNow, successes: 18, trials: 20, cardIDs: [])], targets: [0.9])
-        stats.achievements = AchievementStatistics(progress: AchievementProgress(currentStreak: 7, longestStreak: 7, studiedToday: true, uniqueCardsToday: 5), history: [])
-        XCTAssertEqual(insights(stats).map(\.rule), [.forecastPeak, .streak])
-        XCTAssertEqual(StudyInsight.select(insights(stats) + insights(stats)).count, 2)
+        func memory(_ successes: Int, trials: Int = 20, targets: [Double] = [0.9]) -> MemoryAnalysis {
+            MemoryAnalysis(generatedAt: insightNow, distributions: [], retention: [
+                ObservedRetention(days: 7, start: today, end: insightNow, successes: successes, trials: trials, cardIDs: [])
+            ], targets: targets)
+        }
+
+        for counts in [[0, 0, 0, 0, 0, 0, 0], [1, 1, 1, 1, 1, 1, 1], [0, 0, 1, 0, 0, 0, 0], [3, 3, 3, 4, 3, 3, 3]] {
+            stats.scheduledDays = schedule(counts)
+            XCTAssertTrue(insights(stats).isEmpty)
+        }
+        stats.scheduledDays = schedule([1, 1, 1, 1, 1, 1, 1])
+        stats.memory = memory(14)
+        XCTAssertEqual(insights(stats).map(\.rule), [.retention])
+        XCTAssertTrue(insights(stats, days: 0).isEmpty)
+        XCTAssertTrue(insights(stats, days: 30).isEmpty)
+
+        stats.scheduledDays = schedule([0, 0, 42, 0, 0, 0, 0])
+        XCTAssertEqual(insights(stats).map(\.rule), [.forecastPeak, .retention])
+        stats.scheduledDays = schedule([0, 0, 42, 0, 42, 0, 0])
+        if case .forecast(_, let peak) = insights(stats).first?.evidence {
+            XCTAssertEqual(peak, stats.scheduledDays[2].start)
+        } else { XCTFail("The earliest tied peak must be the focus") }
+        stats.comparisons[7] = StudyVolumeComparison(days: 7, previousStart: today.addingTimeInterval(-14 * 86400),
+            recentStart: today.addingTimeInterval(-7 * 86400), end: today, previous: 0, recent: 5)
+        stats.achievements = AchievementStatistics(progress: AchievementProgress(currentStreak: 7, longestStreak: 7,
+            studiedToday: true, uniqueCardsToday: 5), history: [])
+        let candidates = insights(stats)
+        XCTAssertEqual(candidates.map(\.rule), [.streak, .forecastPeak, .retention, .volume])
+        XCTAssertEqual(candidates.map(\.title), insights(stats).map(\.title))
+        XCTAssertFalse(StudyInsight.generate(stats: stats, days: 7, now: insightNow, calendar: insightCalendar,
+            startHour: 4, includeGlobal: false).contains { $0.global })
+
         stats.achievements = nil
-        XCTAssertEqual(insights(stats).map(\.rule), [.forecastPeak, .volume])
-        XCTAssertFalse(insights(stats)[1].title.contains("%"))
-        XCTAssertEqual(insights(stats, days: 30).map(\.rule), [.forecastPeak])
+        stats.scheduledDays = schedule([1, 1, 1, 1, 3, 1, 1])
+        stats.memory = memory(16)
+        XCTAssertEqual(insights(stats).map(\.rule), [.retention, .volume, .forecastPeak])
+        stats.memory = memory(18)
+        XCTAssertEqual(insights(stats).map(\.rule), [.volume, .forecastPeak, .retention])
         stats.scheduledDays = []
-        XCTAssertEqual(insights(stats).map(\.rule), [.volume, .retention])
         stats.comparisons = [:]
         XCTAssertEqual(insights(stats).map(\.rule), [.retention])
-        stats.memory = MemoryAnalysis(generatedAt: insightNow, distributions: memory.distributions,
-            retention: [ObservedRetention(days: 7, start: today, end: insightNow, successes: 18, trials: 19, cardIDs: [])], targets: [0.9])
+        stats.memory = memory(14, trials: 19)
         XCTAssertTrue(insights(stats).isEmpty)
-        stats.memory = MemoryAnalysis(generatedAt: insightNow, distributions: memory.distributions,
-            retention: [ObservedRetention(days: 7, start: today, end: insightNow, successes: 18, trials: 20, cardIDs: [])], targets: [0.85, 0.9])
+        stats.memory = memory(14, targets: [0.85, 0.9])
         XCTAssertTrue(insights(stats).isEmpty)
     }
+
+    func testRetentionInsightRequiresAnIdentifiableTargetForEveryTrialAndRecomputesAfterUndo() {
+        let deck = UUID()
+        let logs = (0..<20).map { index in
+            StatisticLog(cardID: UUID(), date: insightNow, grade: index < 14 ? .good : .again, durationMs: 0,
+                         beforeState: "review", sequence: index, deckID: deck)
+        }
+        func report(_ logs: [StatisticLog]) -> StudyStatistics {
+            var stats = insightStats(logs)
+            stats.memory = MemoryAnalysis.calculate(cards: [], logs: logs, targets: [0.9], now: insightNow,
+                calendar: insightCalendar, startHour: 4, targetDeckIDs: [deck])
+            return stats
+        }
+        let complete = report(logs)
+        if case .retention(let observed, let target) = insights(complete).first?.evidence {
+            XCTAssertEqual(observed.trials, 20)
+            XCTAssertEqual(observed.successes, 14)
+            XCTAssertEqual(target, 0.9)
+        } else { XCTFail("The measured rate must be comparable") }
+        XCTAssertTrue(insights(report(Array(logs.dropLast()))).isEmpty)
+        for excluded: UUID? in [UUID(), nil] {
+            var changed = logs
+            changed[0].deckID = excluded
+            let result = report(changed)
+            XCTAssertEqual(result.memory?.retention.first?.trials, 20)
+            XCTAssertTrue(insights(result).isEmpty)
+        }
+    }
+
     func testInsightVolumeDeduplicatesAndReevaluatesScopeDeletionAndBoundary() {
         let calendar = insightCalendar, now = insightNow, deck = UUID(), tag = UUID(), card = UUID()
         let today = StudyDay(calendar: calendar, startHour: 4).interval(containing: now).start

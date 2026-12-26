@@ -290,24 +290,29 @@ struct ObservedRetention {
     let successes: Int
     let trials: Int
     let cardIDs: [UUID]
+    // Deleted or paused cards can still contribute to the observed rate. Do
+    // not compare them against an unrelated active deck's current target.
+    var trialsHaveCurrentTarget = true
     var rate: Double? { trials == 0 ? nil : Double(successes) / Double(trials) }
     static func calculate(logs: [StatisticLog], days: Int, now: Date,
-                          calendar: Calendar, startHour: Int) -> Self {
+                          calendar: Calendar, startHour: Int, targetDeckIDs: Set<UUID>? = nil) -> Self {
         let studyDay = StudyDay(calendar: calendar, startHour: startHour)
         let today = studyDay.interval(containing: now).start
         let start = calendar.date(byAdding: .day, value: -(days - 1), to: today)!
         struct Trial: Hashable { let cardID: UUID; let day: Date }
         var seen = Set<Trial>(), successes = 0, ids = Set<UUID>()
+        var covered = true
         for log in logs.filter({ $0.date >= start && $0.date <= now && $0.beforeState == "review" })
             .sorted(by: { $0.date == $1.date ? $0.sequence < $1.sequence : $0.date < $1.date }) {
             let key = Trial(cardID: log.cardID, day: studyDay.interval(containing: log.date).start)
             if seen.insert(key).inserted {
+                if let targetDeckIDs, log.deckID.map(targetDeckIDs.contains) != true { covered = false }
                 if log.grade != .again { successes += 1 }
                 ids.insert(log.cardID)
             }
         }
         return Self(days: days, start: start, end: now, successes: successes, trials: seen.count,
-                    cardIDs: ids.sorted { $0.uuidString < $1.uuidString })
+                    cardIDs: ids.sorted { $0.uuidString < $1.uuidString }, trialsHaveCurrentTarget: covered)
     }
 }
 
@@ -323,7 +328,7 @@ struct MemoryAnalysis {
     }
     var estimatedRemembered: Double { distributions.last!.buckets.flatMap(\.cards).reduce(0) { $0 + $1.retrievability } }
     static func calculate(cards: [MemoryCard], logs: [StatisticLog], targets: [Double],
-                          now: Date, calendar: Calendar, startHour: Int) -> Self {
+                          now: Date, calendar: Calendar, startHour: Int, targetDeckIDs: Set<UUID>? = nil) -> Self {
         Self(generatedAt: now, distributions: [
             .make(id: "記憶の安定度（推定）", explanation: "想起確率が90%まで下がる時間尺度です。将来の保持を保証しません。", unit: "日", cards: cards,
                   edges: [0, 1, 7, 30, 90, .infinity], labels: ["0–1日", "1–7日", "7–30日", "30–90日", "90日以上"], value: { $0.stability }),
@@ -331,7 +336,9 @@ struct MemoryAnalysis {
                   edges: [1, 3, 5, 7, 9, 10], labels: ["1–3", "3–5", "5–7", "7–9", "9–10"], value: { $0.difficulty }),
             .make(id: "思い出せる可能性（推定）", explanation: "集計時点のFSRS-6想起確率です。実際に思い出せた割合とは異なります。", unit: "", cards: cards,
                   edges: [0, 0.2, 0.4, 0.6, 0.8, 1], labels: ["0–20%", "20–40%", "40–60%", "60–80%", "80–100%"], value: { $0.retrievability })
-        ], retention: [7, 30, 90].map { .calculate(logs: logs, days: $0, now: now, calendar: calendar, startHour: startHour) },
+        ], retention: [7, 30, 90].map {
+            .calculate(logs: logs, days: $0, now: now, calendar: calendar, startHour: startHour, targetDeckIDs: targetDeckIDs)
+        },
              targets: Array(Set(targets)).sorted())
     }
 }
@@ -572,7 +579,6 @@ struct StudyVolumeComparison {
 
 struct StudyInsight: Identifiable {
     enum Rule: String { case volume, forecastPeak, retention, streak }
-    enum Family { case useful, growth }
     enum Evidence {
         case volume(StudyVolumeComparison)
         case forecast(days: [ForecastDay], peak: Date)
@@ -586,52 +592,71 @@ struct StudyInsight: Identifiable {
     let end: Date
     let evidence: Evidence
     var id: String { rule.rawValue }
-    var family: Family { rule == .volume || rule == .streak ? .growth : .useful }
-    var priority: Int {
-        switch rule { case .forecastPeak: return 0; case .streak: return 1; case .volume: return 2; case .retention: return 3 }
+    // The dashboard shows only the first result. Detail keeps every supported
+    // explanation. These cutoffs rank observations; they do not affect study.
+    private enum Priority: Int {
+        case milestone, concentratedForecast, retentionGap, growth, forecast, retention
     }
+
+    private var priority: Priority {
+        switch evidence {
+        case .streak: return .milestone
+        case .volume: return .growth
+        case .forecast(let days, let peak):
+            let count = days.first { $0.start == peak }?.scheduled ?? 0
+            let total = days.reduce(0) { $0 + $1.scheduled }
+            return count >= 7 && count * 2 >= total ? .concentratedForecast : .forecast
+        case .retention(let observed, let target):
+            // Compare the whole percentages shown in the headline.
+            guard let rate = observed.rate else { return .retention }
+            return abs((rate * 100).rounded() - (target * 100).rounded()) >= 10 ? .retentionGap : .retention
+        }
+    }
+
     var global: Bool { rule == .streak }
     var icon: String {
         switch rule { case .volume: return "chart.bar"; case .forecastPeak: return "calendar"; case .retention: return "brain.head.profile"; case .streak: return "flame" }
     }
-    static func select(_ candidates: [Self]) -> [Self] {
-        let sorted = candidates.sorted { $0.priority == $1.priority ? $0.id < $1.id : $0.priority < $1.priority }
-        var result: [Self] = []
-        for candidate in sorted where !result.contains(where: { $0.family == candidate.family || $0.rule == candidate.rule }) {
-            result.append(candidate)
-        }
-        return Array(result.prefix(2))
-    }
-    static func generate(stats: StudyStatistics, days: Int, now: Date, calendar: Calendar, startHour: Int) -> [Self] {
+
+    static func generate(stats: StudyStatistics, days: Int, now: Date, calendar: Calendar, startHour: Int,
+                         includeGlobal: Bool = true) -> [Self] {
         var candidates: [Self] = []
-        if let comparison = stats.comparisons[days], comparison.recent > comparison.previous {
+        if days > 0, let comparison = stats.comparisons[days], comparison.recent > comparison.previous {
             candidates.append(Self(rule: .volume, title: "前の\(days)日間より\(comparison.recent - comparison.previous)枚多く学習",
-                explanation: "完了した\(days)日間のユニークカード数を比較しています。", start: comparison.previousStart, end: comparison.end,
-                evidence: .volume(comparison)))
+                explanation: "昨日までの\(days)日間とその前の\(days)日間で、異なるカードの枚数を比較しました。",
+                start: comparison.previousStart, end: comparison.end, evidence: .volume(comparison)))
         }
+
         let scheduled = Array(stats.scheduledDays.prefix(7))
-        if let peak = scheduled.max(by: { $0.scheduled < $1.scheduled }), peak.scheduled > 0,
-           let first = scheduled.first, let last = scheduled.last {
-            // Equal peaks resolve to the earliest day, independently of sort stability.
-            let firstPeak = scheduled.first { $0.scheduled == peak.scheduled }!
-            candidates.append(Self(rule: .forecastPeak, title: "\(firstPeak.start.formatted(.dateTime.month().day()))は復習予定\(peak.scheduled)枚",
-                explanation: "次の7日間で最多の予定です。学習すると予定は変わります。", start: first.start, end: last.end,
-                evidence: .forecast(days: scheduled, peak: firstPeak.start)))
+        let total = scheduled.reduce(0) { $0 + $1.scheduled }
+        // A peak needs at least two cards and twice the seven-day average.
+        // For equal maxima the earliest date owns the headline and the chart.
+        if scheduled.count == 7, let first = scheduled.first, let last = scheduled.last,
+           let peak = scheduled.min(by: { $0.scheduled == $1.scheduled ? $0.start < $1.start : $0.scheduled > $1.scheduled }),
+           peak.scheduled >= 2, peak.scheduled * 7 >= 2 * total {
+            candidates.append(Self(rule: .forecastPeak, title: "\(peak.start.formatted(.dateTime.month().day()))は復習予定\(peak.scheduled)枚",
+                explanation: "今日から7日間に予定された\(total)枚のうち、最も多い日です。",
+                start: first.start, end: last.end, evidence: .forecast(days: scheduled, peak: peak.start)))
         }
-        if let memory = stats.memory, memory.targets.count == 1, let target = memory.targets.first,
-           let retention = memory.retention.first(where: { $0.days == days }), retention.trials >= 20, let rate = retention.rate {
+
+        if days > 0, let memory = stats.memory, memory.targets.count == 1,
+           let target = memory.targets.first, (0...1).contains(target),
+           let retention = memory.retention.first(where: { $0.days == days }),
+           retention.trials >= 20, retention.trialsHaveCurrentTarget, let rate = retention.rate {
             candidates.append(Self(rule: .retention, title: "実測保持率\(Int((rate * 100).rounded()))%・目標\(Int((target * 100).rounded()))%",
-                explanation: "\(retention.trials)対象試行の観測値です。目標は現在の設定値です。", start: retention.start, end: retention.end,
-                evidence: .retention(retention, target: target)))
+                explanation: "今日を含む\(days)日間で、対象の\(retention.trials)回中\(retention.successes)回がHard以上でした。",
+                start: retention.start, end: retention.end, evidence: .retention(retention, target: target)))
         }
-        if let progress = stats.achievements?.progress, progress.studiedToday,
-           [3, 7, 14, 30, 100].contains(progress.currentStreak) {
+
+        if includeGlobal, let progress = stats.achievements?.progress, progress.studiedToday,
+           progress.currentStreak > 1, AchievementProgress.streakMilestones.contains(progress.currentStreak) {
             let today = StudyDay(calendar: calendar, startHour: startHour).interval(containing: now).start
             candidates.append(Self(rule: .streak, title: "\(progress.currentStreak)日連続で学習しました",
                 explanation: "今日の学習は\(progress.uniqueCardsToday)枚。全デッキ共通の実績です。",
                 start: calendar.date(byAdding: .day, value: 1 - progress.currentStreak, to: today)!, end: now,
                 evidence: .streak(days: progress.currentStreak, todayCards: progress.uniqueCardsToday, date: today)))
         }
-        return select(candidates)
+        // At most one candidate per rule, with a stable tie breaker if ranks converge.
+        return candidates.sorted { $0.priority == $1.priority ? $0.id < $1.id : $0.priority.rawValue < $1.priority.rawValue }
     }
 }

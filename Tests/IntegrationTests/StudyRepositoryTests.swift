@@ -2135,8 +2135,11 @@ final class StudyRepositoryTests: XCTestCase {
         let excluded = try await reader.load(now: now.addingTimeInterval(60), calendar: calendar,
                                              startHour: 4, scope: LearningScope(deckID: other))
         XCTAssertEqual(all.days[0].answers, 1)
-        XCTAssertEqual(all.insights[7]?.map(\.rule), [.forecastPeak])
-        XCTAssertEqual(descendant.insights[7]?.map(\.rule), [.forecastPeak])
+        // A single due card is visible in the schedule without claiming a notable peak.
+        XCTAssertEqual(all.scheduledDays.prefix(7).map(\.scheduled).reduce(0, +), 1)
+        XCTAssertEqual(descendant.scheduledDays.prefix(7).map(\.scheduled).reduce(0, +), 1)
+        XCTAssertTrue(all.insights[7]?.isEmpty == true)
+        XCTAssertTrue(descendant.insights[7]?.isEmpty == true)
         XCTAssertTrue(excluded.insights[7]?.isEmpty == true)
         XCTAssertEqual(try repo.logs().count, 1)
         XCTAssertEqual(descendant.days[0].answers, 1)

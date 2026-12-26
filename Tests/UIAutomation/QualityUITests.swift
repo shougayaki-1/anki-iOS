@@ -127,20 +127,28 @@ final class QualityUITests: XCTestCase {
         app.terminate()
     }
 
-    func testInsightEvidenceNavigationAndSnapshots() {
+    func testInsightEvidenceNavigationAndSnapshots() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-dashboard", "-study-test-shortcut", "progress"]
         app.launch()
         XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 20))
-        let insight = app.buttons["insight-forecastPeak"]
+        let highlights = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "insight-"))
+        let insight = highlights.firstMatch
         XCTAssertTrue(insight.waitForExistence(timeout: 10))
+        XCTAssertEqual(highlights.count, 1)
+        let identifier = insight.identifier
+        let title = try XCTUnwrap(["insight-forecastPeak": "次の7日間の保存済み期日",
+                                    "insight-retention": "実測と設定目標",
+                                    "insight-volume": "同じ長さの期間で比較",
+                                    "insight-streak": "連続学習の節目"][identifier])
         for _ in 0..<5 where !insight.isHittable { app.swipeUp(velocity: .slow) }
-        attach(app, name: "issue105-insights")
+        attach(app, name: "issue255-highlight")
         insight.tap()
         XCTAssertTrue(app.navigationBars["気づきの根拠"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["次の7日間の保存済み期日"].exists)
-        attach(app, name: "issue105-forecast-evidence")
+        XCTAssertTrue(app.staticTexts[title].exists)
+        attach(app, name: "issue255-evidence")
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertEqual(highlights.firstMatch.identifier, identifier)
         scrollTo(app.buttons["openStatisticsDetails"], app: app)
         app.buttons["openStatisticsDetails"].tap()
         app.segmentedControls["dashboardPeriod"].buttons["30日"].tap()
