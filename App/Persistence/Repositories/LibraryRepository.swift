@@ -847,6 +847,20 @@ extension StudyRepository {
 }
 
 extension LibraryReader {
+    /// Filtered results are individual cards. Sort once in the reader, not during
+    /// each row render or selection change on the main actor.
+    func filteredCards(_ conditions: LibrarySearchConditions, revision: Int, now: Date,
+                       calendar: Calendar, dayStartHour: Int) throws -> (LibraryResults, [LibraryCard], LibraryIndex) {
+        let found = try advancedSearch(conditions, revision: revision, now: now, calendar: calendar, dayStartHour: dayStartHour)
+        try Task.checkCancellation()
+        let cards = found.cardsByDeck.values.joined().sorted {
+            if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
+            return conditions.oldestFirst ? $0.createdAt < $1.createdAt : $0.createdAt > $1.createdAt
+        }
+        let loaded = try contents(revision: revision, deckIDs: Set(found.cardsByDeck.keys))
+        return (found, cards, loaded)
+    }
+
     // Revision-scoped snapshots are decoded only for schedule filters. No payload
     // is decoded on each text keystroke; this cache is bounded by the current store.
     func advancedSearch(_ conditions: LibrarySearchConditions, revision: Int, now: Date,
@@ -864,8 +878,11 @@ extension LibraryReader {
             }
             allowed = ids
         }
-        let base = try search(conditions.text, revision: revision, deckIDs: allowed)
+        let query = conditions.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = try query.isEmpty ? load(revision: revision).results(deckIDs: allowed)
+            : search(query, revision: revision, deckIDs: allowed)
         var matches = base.cardIDs
+        try Task.checkCancellation()
         if !conditions.tags.isEmpty {
             var fetch = FetchDescriptor<Note>()
             fetch.propertiesToFetch = [\.id, \.tagIDs]
@@ -887,7 +904,11 @@ extension LibraryReader {
             }
             if conditions.reviewedDays > 0 { matches.formIntersection(logs.filter { $0.reviewedAt >= recent }.map(\.cardID)) }
         }
-        if conditions.requiresSchedule || conditions.dueOnly || conditions.state == .suspended {
+        if conditions.state == .suspended {
+            matches.formIntersection(base.cardsByDeck.values.joined().lazy.filter(\.isSuspended).map(\.id))
+        }
+        try Task.checkCancellation()
+        if conditions.requiresSchedule || conditions.dueOnly {
             let preferences = try context.fetch(FetchDescriptor<ExtraPreferences>()).first
             let options = try preferences.map { try JSONDecoder().decode(StudyOptions.self, from: $0.payload) }
             let scheduler = try ReviewScheduler(parameters: options?.fsrsOptimization?.activeParameters)
@@ -895,7 +916,6 @@ extension LibraryReader {
             matches = Set(matches.filter { id in
                 guard let row = states[id] else { return false }
                 if conditions.dueOnly && (row.suspended || row.due > now || row.summary == nil || row.summary?.state == "new") { return false }
-                if conditions.state == .suspended && !row.suspended { return false }
                 if conditions.requiresSchedule {
                     let summary = row.summary
                     let missing = summary == nil || summary?.lastReview == nil

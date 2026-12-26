@@ -226,15 +226,17 @@ struct WeakCardItem: Identifiable {
 }
 
 // Local practice state has no repository, scheduler, persistence or rating API.
-struct WeakPracticeSession: Identifiable {
+typealias WeakPracticeSession = PracticeSession<NoteItem>
+
+struct PracticeSession<Card>: Identifiable {
     let id = UUID()
-    let cards: [NoteItem]
+    let cards: [Card]
     private(set) var index = 0
     private(set) var revealed = false
     enum Phase { case empty, practicing, completed }
     var phase: Phase { cards.isEmpty ? .empty : (index == cards.count ? .completed : .practicing) }
     var completedCount: Int { index }
-    var current: NoteItem? { cards.indices.contains(index) ? cards[index] : nil }
+    var current: Card? { cards.indices.contains(index) ? cards[index] : nil }
     mutating func restart() { index = 0; revealed = false }
     mutating func reveal() { if current != nil { revealed = true } }
     mutating func next() { guard current != nil, revealed else { return }; index += 1; revealed = false }

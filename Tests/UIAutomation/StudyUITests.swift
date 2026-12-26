@@ -383,6 +383,7 @@ final class StudyUITests: XCTestCase {
         app.buttons["grade-1"].tap()
         app.buttons["pauseStudy"].tap()
         app.tabBars.buttons["ライブラリ"].tap()
+        app.buttons["libraryStudyMenu"].tap()
         app.buttons["openWeakCards"].tap()
         XCTAssertTrue(app.staticTexts["直近の評価がAgain"].waitForExistence(timeout: 5))
         app.buttons["startWeakPractice"].tap()

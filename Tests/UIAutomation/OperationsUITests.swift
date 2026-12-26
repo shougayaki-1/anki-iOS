@@ -265,6 +265,7 @@ extension OperationsUITests {
         app.launch()
         XCTAssertTrue(tab(app, "ライブラリ").waitForExistence(timeout: 15))
         tab(app, "ライブラリ").tap()
+        app.buttons["libraryStudyMenu"].tap()
         app.buttons["カスタム学習"].tap()
         let name = app.textFields["customStudyName"]
         scrollTo(name, in: app); name.tap(); name.typeText("Tree practice")
@@ -300,6 +301,7 @@ extension OperationsUITests {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-custom-media"]
         app.launch()
         XCTAssertTrue(tab(app, "ライブラリ").waitForExistence(timeout: 15)); tab(app, "ライブラリ").tap()
+        app.buttons["libraryStudyMenu"].tap()
         app.buttons["カスタム学習"].tap()
         let start = app.buttons["startCustomStudy"]; scrollTo(start, in: app); start.tap()
         let question = app.buttons["customPracticeSpeakQuestion"]
@@ -328,7 +330,8 @@ extension OperationsUITests {
         // Leave fixture generation outside an optional Instruments attachment.
         print("CUSTOM_AUDIT_READY cards=3000 todayLogs=10000")
         Thread.sleep(forTimeInterval: 20)
-        tab(app, "ライブラリ").tap(); app.buttons["カスタム学習"].tap()
+        tab(app, "ライブラリ").tap(); app.buttons["libraryStudyMenu"].tap()
+        app.buttons["カスタム学習"].tap()
         let rebuild = app.buttons["対象を再構築"]; scrollTo(rebuild, in: app)
         for _ in 0..<3 { rebuild.tap() }
         attach(app, name: "Issue124-scale-preview")

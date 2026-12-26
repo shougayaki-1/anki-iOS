@@ -741,8 +741,13 @@ struct LibrarySearchConditions: Codable, Equatable {
     var missingFSRS = false
     var flag: CardFlag?
     var oldestFirst = false
+    var hasFilters: Bool {
+        deckID != nil || !tags.isEmpty || state != .all || dueOnly || againToday || reviewedDays > 0 ||
+        minimumLapses > 0 || minimumDifficulty > 0 || maximumRecall < 1 || missingFSRS || flag != nil || oldestFirst
+    }
+    var usesCurrentTime: Bool { dueOnly || againToday || reviewedDays > 0 || maximumRecall < 1 }
     var requiresSchedule: Bool {
-        state != .all || minimumLapses > 0 || minimumDifficulty > 0 || maximumRecall < 1 || missingFSRS
+        (state != .all && state != .suspended) || minimumLapses > 0 || minimumDifficulty > 0 || maximumRecall < 1 || missingFSRS
     }
 }
 struct SavedLibrarySearch: Codable, Equatable, Identifiable {
