@@ -495,11 +495,16 @@ extension DeckExchange {
     fileprivate static func capture(context: ModelContext, mediaStore: MediaStore, rootID: UUID) throws -> (DeckPackage, [UUID: URL]) {
         let allDecks = try context.fetch(FetchDescriptor<Deck>())
         guard allDecks.contains(where: { $0.id == rootID }) else { throw StudyError.missingRecord }
-        var selected: Set<UUID> = [rootID]
-        while true {
-            let descendants = Set(allDecks.filter { $0.parentID.map { selected.contains($0) } == true }.map(\.id))
-            let next = selected.union(descendants)
-            if next == selected { break }; selected = next
+        var children: [UUID: [UUID]] = [:]
+        for deck in allDecks {
+            try Task.checkCancellation()
+            if let parent = deck.parentID { children[parent, default: []].append(deck.id) }
+        }
+        var selected = Set<UUID>(), pending = [rootID]
+        while let id = pending.popLast() {
+            try Task.checkCancellation()
+            guard selected.insert(id).inserted else { continue }
+            if let nested = children[id] { pending.append(contentsOf: nested) }
         }
         let names = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Tag>()).map { ($0.id, $0.name) })
         let selectedIDs = Array(selected)

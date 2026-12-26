@@ -67,8 +67,9 @@ struct ReviewView: View {
                 }
                 Button("閉じる", role: .cancel) { store.failure = nil }
             } message: { Text(store.failure ?? "") }
-            .task(id: store.review?.emptyState?.nextRefresh) {
-                guard let due = store.review?.emptyState?.nextRefresh else { return }
+            .task(id: scenePhase == .active ? store.review?.emptyState?.nextRefresh : nil) {
+                // Starting the next answer timer while backgrounded would count time away as study.
+                guard scenePhase == .active, let due = store.review?.emptyState?.nextRefresh else { return }
                 let delay = max(0, due.timeIntervalSince(store.clock()))
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 guard !Task.isCancelled else { return }
