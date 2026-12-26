@@ -554,7 +554,7 @@ struct AchievementHistoryView: View {
             }
             Section {
                 DisclosureGroup("達成履歴の見方") {
-                    Text("達成時の記録です。現在の実績はUndo・カードの変更で変わります。獲得した節目は過去の記録で、現在の連続学習日数とは異なります。")
+                    Text("現在の連続日数と最長日数は、残っている回答履歴から集計します。現在の実績はUndoやカードの変更で変わります。獲得した節目は達成時の記録です。")
                     Text("日付は記録時の学習日（通常は午前4時区切り）です。学習日の開始時刻やタイムゾーンを変更しても、過去の記録の日付は変わりません。")
                     Text("長期定着はReview状態かつStabilityが21日以上のFSRS推定で、永久記憶を保証しません。")
                 }
@@ -574,7 +574,7 @@ struct AchievementHistoryView: View {
             HStack(alignment: .top, spacing: 12) {
                 if let progress = store.achievementProgress {
                     metric("現在の連続", value: "\(progress.currentStreak)日")
-                    metric("過去最長", value: "\(progress.longestStreak)日")
+                    metric("回答履歴の最長", value: "\(progress.longestStreak)日")
                 }
                 metric("獲得した節目", value: "\(projection.badges.count)種類")
             }
