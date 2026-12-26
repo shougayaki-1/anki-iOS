@@ -24,7 +24,7 @@ struct LibraryView: View {
     private var activeDeckFilter: UUID? { conditions.deckID }
     private enum Destination: Hashable { case custom, weak, flagged }
     @State private var destination: Destination?
-    @State private var practice: WeakPracticeSession?
+    @State private var practice: PracticeSession<LibraryCard>?
     @State private var filters = false
     @State private var conditions = LibrarySearchConditions()
     @State private var filteredCards: [LibraryCard] = []
@@ -303,17 +303,17 @@ struct LibraryView: View {
 
     private func startPractice() {
         guard canUseResults else { return }
-        do {
-            let now = store.clock()
-            let paused = Set(store.decks.lazy.filter(\.isEffectivelyStudyPaused).map(\.id))
-            let ids = Set(results.cardsByDeck.values.joined().compactMap { card -> UUID? in
-                guard !card.isSuspended, !paused.contains(card.deckID),
-                      (cardMarks[card.id]?.hiddenUntil ?? .distantPast) <= now else { return nil }
-                return card.id
-            })
-            guard !ids.isEmpty else { throw StudyError.noAvailableCards }
-            practice = WeakPracticeSession(cards: try store.repository.noteItems(cardIDs: ids))
-        } catch { store.failure = error.localizedDescription }
+        let now = store.clock()
+        let paused = Set(store.decks.lazy.filter(\.isEffectivelyStudyPaused).map(\.id))
+        // Keep result order and metadata only. A large search can include the
+        // entire library, so load the question and answer one card at a time.
+        let cards = usesCardResults ? filteredCards : store.decks.flatMap { results.cardsByDeck[$0.id] ?? [] }
+        let eligible = cards.filter { card in
+            !card.isSuspended && !paused.contains(card.deckID) &&
+            (cardMarks[card.id]?.hiddenUntil ?? .distantPast) <= now
+        }
+        guard !eligible.isEmpty else { store.failure = StudyError.noAvailableCards.localizedDescription; return }
+        practice = PracticeSession(cards: eligible)
     }
 
     private var shouldRefresh: Bool {
@@ -404,7 +404,11 @@ struct LibraryView: View {
             }
             .sheet(item: $practice) { session in
                 WeakPracticeView(store: store, initial: session,
-                                 conditions: "検索結果のうち\(session.cards.count)枚・練習のみ", customSearch: true)
+                                 conditions: "対象カード\(session.cards.count)枚・練習のみ", customSearch: true) { card in
+                    guard let item = try store.repository.noteItems(cardID: card.id).first else { throw StudyError.missingRecord }
+                    guard !item.isSuspended, (item.hiddenUntil ?? .distantPast) <= store.clock() else { throw StudyError.noAvailableCards }
+                    return item
+                }
             }
             .alert("登録枚数の見方", isPresented: $explainingCounts) {
                 Button("閉じる", role: .cancel) {}
@@ -1048,7 +1052,7 @@ private struct WeakCardListView: View {
         .onChange(of: scope) { _, _ in refresh() }
         .onChange(of: days) { _, _ in refresh() }
         .sheet(item: $practice, onDismiss: { refresh() }) { session in
-            WeakPracticeView(store: store, initial: session, conditions: practiceConditions)
+            WeakPracticeView(store: store, initial: session, conditions: practiceConditions) { $0 }
         }
     }
     private var practiceConditions: String {
@@ -1064,13 +1068,18 @@ private struct WeakCardListView: View {
     }
 }
 
-private struct WeakPracticeView: View {
+private struct WeakPracticeView<Card: Identifiable>: View where Card.ID == UUID {
     @Bindable var store: StudyStore
     @Environment(\.dismiss) private var dismiss
-    @State private var session: WeakPracticeSession
+    @State private var session: PracticeSession<Card>
+    @State private var item: NoteItem?
+    @State private var failure: String?
     let conditions: String
-    var customSearch = false
-    init(store: StudyStore, initial: WeakPracticeSession, conditions: String, customSearch: Bool = false) {
+    let customSearch: Bool
+    let load: (Card) throws -> NoteItem
+    init(store: StudyStore, initial: PracticeSession<Card>, conditions: String, customSearch: Bool = false,
+         load: @escaping (Card) throws -> NoteItem) {
+        self.load = load
         self.conditions = conditions
         self.customSearch = customSearch
         self.store = store; _session = State(initialValue: initial)
@@ -1081,9 +1090,12 @@ private struct WeakPracticeView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("練習のみ・復習予定と学習履歴は変更しません")
                         .font(.footnote).foregroundStyle(.secondary)
-                    if let item = session.current, store.decks.first(where: { $0.id == item.deckID })?.isEffectivelyStudyPaused == true {
+                    if session.current != nil, let failure {
+                        Text(failure)
+                        Button("再読み込み", action: showCurrentCard)
+                    } else if let item, item.cardID == session.current?.id, store.decks.first(where: { $0.id == item.deckID })?.isEffectivelyStudyPaused == true {
                         Text("このデッキは学習を休止しています。下書きは保持しています。ライブラリのデッキ行の「…」から再開してください。")
-                    } else if let item = session.current {
+                    } else if let item, item.cardID == session.current?.id {
                         Text("\(session.index + 1)／\(session.cards.count)枚")
                         Text(item.content.question).font(.title2).accessibilityIdentifier("weakPracticeQuestion")
                         if let id = item.sourceContent.imageID {
@@ -1105,11 +1117,13 @@ private struct WeakPracticeView: View {
                             Button("答えを表示") { session.reveal() }.accessibilityIdentifier("revealWeakPractice")
                         }
                         if session.index > 0 { Button("前のカード") { session.previous() } }
+                    } else if session.phase == .practicing {
+                        ProgressView("カードを読み込み中")
                     } else if session.phase == .completed {
                         VStack(spacing: 24) {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 68)).foregroundStyle(.green).accessibilityHidden(true)
-                            Text(customSearch ? "カスタム学習が完了しました" : "重点練習が完了しました").font(.title2.bold())
+                            Text(customSearch ? "練習が完了しました" : "重点練習が完了しました").font(.title2.bold())
                                 .accessibilityIdentifier("weakPracticeCompleted")
                             Text("練習したカード：\(session.completedCount)枚")
                                 .accessibilityIdentifier("weakPracticeCompletedCount")
@@ -1128,9 +1142,17 @@ private struct WeakPracticeView: View {
                     }
                 }.padding()
             }
-            .navigationTitle(customSearch ? "カスタム学習" : "重点練習")
+            .navigationTitle(customSearch ? "検索結果で練習" : "重点練習")
             .toolbar { Button("終了") { dismiss() } }
+            .onChange(of: session.current?.id, initial: true) { _, _ in showCurrentCard() }
         }
+    }
+
+    private func showCurrentCard() {
+        item = nil; failure = nil
+        guard let card = session.current else { return }
+        do { item = try load(card) }
+        catch { failure = error.localizedDescription }
     }
 }
 
