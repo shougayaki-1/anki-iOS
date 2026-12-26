@@ -266,7 +266,9 @@ extension StudyRepository {
         let drafts = try context.fetch(FetchDescriptor<EditorDraft>()).filter { keys.contains($0.key) }.sorted { $0.key < $1.key }.map {
             BulkEditPreview.DraftState(key: $0.key, payload: $0.payload, updated: $0.updatedAt)
         }
-        let counts = Dictionary(grouping: related, by: \.noteID).mapValues(\.count)
+        let targets: [StudyCard]
+        if case .suspended = normalizedAction { targets = selected } else { targets = related }
+        let counts = Dictionary(grouping: targets, by: \.noteID).mapValues(\.count)
         let paths = try Dictionary(uniqueKeysWithValues: Set(affected.map(\.deckID)).map { ($0, try deckPath($0)) })
         let rows = try affected.map { note in
             BulkEditPreview.Row(id: note.id, question: try JSONDecoder().decode(TextContent.self, from: note.contentPayload).question,

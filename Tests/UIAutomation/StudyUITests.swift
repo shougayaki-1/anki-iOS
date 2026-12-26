@@ -447,6 +447,9 @@ final class StudyUITests: XCTestCase {
         let q = app.descendants(matching: .any)["questionInput"]
         scrollTo(q, app: app)
         XCTAssertTrue(q.waitForExistence(timeout: 5)); q.tap(); q.typeText(question)
+        // The keyboard toolbar and the fixed save button can cover the answer field.
+        let done = app.buttons["完了"].firstMatch
+        if done.isHittable { done.tap() }
         let a = app.descendants(matching: .any)["answerInput"]
         scrollTo(a, app: app)
         a.tap(); a.typeText(answer)
@@ -1383,7 +1386,7 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[editedQuestion].waitForExistence(timeout: 5))
         XCTAssertEqual(due.label, savedDue)
         app.swipeUp()
-        app.buttons["カードを削除"].tap(); app.buttons["削除"].tap()
+        scrollTo(app.buttons["deleteNote"], app: app); app.buttons["deleteNote"].tap(); app.buttons["削除"].tap()
         XCTAssertTrue(app.buttons["addNote"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[editedQuestion].exists)
     }
@@ -1553,26 +1556,30 @@ extension StudyUITests {
         attach(app, "Issue38-generated-count-preview")
         app.buttons["closePreview"].tap()
         app.buttons["saveNote"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["noteSiblingPicker"].waitForExistence(timeout: 8))
         let state = app.descendants(matching: .any)["noteState"]
         scrollTo(state, app: app)
         XCTAssertTrue(app.staticTexts["未学習"].exists || state.label.contains("未学習") || (state.value as? String ?? "").contains("未学習"))
-        let suspension = app.switches["学習を一時停止"]
+        let suspension = app.switches["suspendNoteCard"]
         scrollTo(suspension, app: app)
         suspension.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        scrollTo(app.staticTexts["noteAvailability"], app: app)
         XCTAssertTrue(app.staticTexts["noteAvailability"].label.contains("停止中"))
         attach(app, "Issue38-Japanese-state-and-suspension")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         scrollTo(total, app: app)
         XCTAssertTrue(total.label.contains("1ノート / 2枚"))
+        XCTAssertTrue(app.staticTexts["一問一答 · 1枚停止中"].waitForExistence(timeout: 5))
         let search = app.searchFields.firstMatch
         search.tap()
-        search.typeText("Counts question")
+        search.typeText("Counts question\n")
         XCTAssertTrue(app.staticTexts["libraryFilteredCounts"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["libraryFilteredCounts"].label.contains("1ノート / 2枚"))
-        if app.buttons["キャンセル"].exists { app.buttons["キャンセル"].tap() }
-        app.staticTexts["Counts question"].firstMatch.tap()
-        let delete = app.buttons["カードを削除"]
+        let result = app.staticTexts["Counts question"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5)); result.tap()
+        let delete = app.buttons["deleteNote"]
         scrollTo(delete, app: app)
+        XCTAssertTrue(delete.label.contains("カード2枚"))
         delete.tap()
         app.buttons["削除"].firstMatch.tap()
         scrollTo(total, app: app)

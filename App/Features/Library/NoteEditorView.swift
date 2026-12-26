@@ -18,6 +18,9 @@ struct NoteEditorView: View {
     @State private var input: NoteInput
     @State private var tagText: String
     @State private var historyChoice = false
+    @State private var confirmingCardRemoval = false
+    @State private var originalCards: [String: UUID] = [:]
+    @State private var duplicateCards: [String: UUID] = [:]
     @State private var failure: String?
     @State private var pendingUpdateID: UUID?
     @State private var duplicateID: UUID?
@@ -53,6 +56,9 @@ struct NoteEditorView: View {
                                                speechAnswer: item?.sourceContent.speechAnswer, questionAudioID: item?.sourceContent.questionAudioID,
                                                answerAudioID: item?.sourceContent.answerAudioID, questionLayout: item?.sourceContent.questionLayout, answerLayout: item?.sourceContent.answerLayout))
         do {
+            if let item, !duringReview {
+                _originalCards = State(initialValue: try store.repository.siblingVariants(noteID: item.noteID))
+            }
             if !duringReview, let saved = try store.repository.editorDraft(key: item.map { "edit:\($0.noteID.uuidString)" } ?? "new") {
                 var restored = saved
                 // A deck-specific add action keeps its destination even when a draft exists.
@@ -149,7 +155,7 @@ struct NoteEditorView: View {
                 Section {
                     Text("読み上げ設定を変更しても復習予定や回答履歴は変わりません。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    if let variants = speechVariants, !variants.isEmpty {
+                    if let variants = generatedVariants, !variants.isEmpty {
                         ForEach(variants, id: \.self) { variant in
                             Picker(variants.count == 1 ? "自動読み上げ" : "自動読み上げ（\(variant)）", selection: Binding(
                                 get: { input.speechOverrides?[variant] },
@@ -190,7 +196,7 @@ struct NoteEditorView: View {
                     if !input.answer.isEmpty, let reason = OrderingAnswer.reason(kind: input.kind, answer: input.answer) {
                         Text(reason).font(.footnote).foregroundStyle(.secondary)
                     }
-                    if let variants = speechVariants {
+                    if let variants = generatedVariants {
                         Text("このノートから\(variants.count)枚の学習カードを作成")
                             .accessibilityIdentifier("generatedCardCount")
                     }
@@ -262,6 +268,10 @@ struct NoteEditorView: View {
                         }
                     }
                     BottomActionArea {
+                        if let notice = editNotice(for: originalCards) {
+                            Text(notice).font(.footnote).multilineTextAlignment(.center)
+                                .accessibilityIdentifier("noteEditScope")
+                        }
                         Button("カードを保存") { requestSave(next: false) }
                             .buttonStyle(PrimaryActionStyle())
                             .keyboardShortcut("s", modifiers: .command)
@@ -287,11 +297,20 @@ struct NoteEditorView: View {
                 }
                 Button("別ノートとして追加") { save(reset: false) }
                 Button("既存ノートを更新（履歴維持）") { save(reset: false, updateID: duplicateID) }
+            } message: {
+                if let notice = editNotice(for: duplicateCards) { Text("既存ノートを更新する場合、" + notice) }
             }
+            .confirmationDialog("カードの構成が変わります", isPresented: $confirmingCardRemoval, titleVisibility: .visible) {
+                Button("変更を保存", role: .destructive) { save(reset: false) }
+                Button("キャンセル", role: .cancel) {}
+            } message: { Text(editNotice(for: originalCards) ?? "") }
             .confirmationDialog("学習済みの内容を変更します", isPresented: $historyChoice, titleVisibility: .visible) {
                 Button("復習予定を維持して保存") { save(reset: false) }
                 if !duringReview { Button("未学習に戻して保存", role: .destructive) { save(reset: true) } }
-            } message: { Text("学習の意味が変わる場合は未学習に戻せます。過去の履歴は残ります。") }
+            } message: {
+                Text([editNotice(for: originalCards), "学習の意味が変わる場合は未学習に戻せます。過去の履歴は残ります。"]
+                    .compactMap { $0 }.joined(separator: "\n"))
+            }
             .alert("操作を完了できませんでした", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil; saveFailure = false } })) {
                 if saveFailure { Button("再試行") { save(reset: pendingReset, updateID: pendingUpdateID) } }
                 Button("閉じる", role: .cancel) { failure = nil; saveFailure = false }
@@ -323,27 +342,49 @@ struct NoteEditorView: View {
         }
     }
 
-    private var speechVariants: [String]? {
+    private var generatedVariants: [String]? {
         let content = TextContent(question: input.question, answer: input.answer,
                                   explanation: input.explanation, reverseEnabled: input.reverseEnabled,
                                   imageID: input.imageID, masks: input.masks, hideAllMasks: input.hideAllMasks)
         return try? CardGeneration.variants(kind: input.kind, content: content)
     }
+    private func editNotice(for original: [String: UUID]) -> String? {
+        guard !original.isEmpty else { return nil }
+        if let variants = generatedVariants {
+            let removed = Set(original.keys).subtracting(variants).count
+            let added = Set(variants).subtracting(original.keys).count
+            if removed > 0 || added > 0 {
+                var changes: [String] = []
+                if removed > 0 { changes.append("\(removed)枚を削除") }
+                if added > 0 { changes.append("\(added)枚を追加") }
+                return "この問題のカードは\(original.count)枚 → \(variants.count)枚（\(changes.joined(separator: "・"))）"
+            }
+        }
+        return original.count > 1 ? "この問題から作った全\(original.count)枚を編集します。" : nil
+    }
+
     private var canSave: Bool {
         !committed && !audioWorking && !input.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         ([.cloze, .imageOcclusion].contains(input.kind) || !input.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     private func requestSave(next: Bool) {
-        guard canSave, !historyChoice, !duplicateChoice else { return }
+        guard canSave, !historyChoice, !duplicateChoice, !confirmingCardRemoval else { return }
         saveNext = next
         if let item, (item.sourceContent.question != input.question || item.sourceContent.answer != input.answer || item.kind != input.kind || item.sourceContent.imageID != input.imageID || (item.sourceContent.masks ?? []) != input.masks || (item.sourceContent.reverseEnabled ?? false) != input.reverseEnabled) {
             do {
                 if try store.repository.hasReviewedSibling(noteID: item.noteID) { historyChoice = true; return }
+                if let variants = generatedVariants, !Set(originalCards.keys).isSubset(of: variants) {
+                    confirmingCardRemoval = true
+                    return
+                }
             } catch { failure = error.localizedDescription; return }
         }
         if item == nil {
             do {
-                if let existing = try store.repository.duplicate(of: input) { duplicateID = existing.id; duplicateChoice = true }
+                if let existing = try store.repository.duplicate(of: input) {
+                    duplicateCards = try store.repository.siblingVariants(noteID: existing.id)
+                    duplicateID = existing.id; duplicateChoice = true
+                }
                 else { save(reset: false) }
             } catch { failure = error.localizedDescription }
         } else { save(reset: false) }
@@ -395,7 +436,16 @@ struct NoteEditorView: View {
         pendingUpdateID = updateID
         input.tagNames = tagText.components(separatedBy: ",")
         do {
-            if let id = updateID ?? item?.noteID { try store.repository.updateNote(id: id, input: input, resetHistory: reset, duringReview: duringReview, clearingDraft: duringReview ? nil : draftKey, now: store.clock()) }
+            if let id = updateID ?? item?.noteID {
+                if !duringReview {
+                    let expected = updateID == nil ? originalCards : duplicateCards
+                    guard !expected.isEmpty, try store.repository.siblingVariants(noteID: id) == expected else {
+                        failure = "対象カードが変わりました。下書きを保持して閉じ、問題を開き直してください。"
+                        return
+                    }
+                }
+                try store.repository.updateNote(id: id, input: input, resetHistory: reset, duringReview: duringReview, clearingDraft: duringReview ? nil : draftKey, now: store.clock())
+            }
             else { try store.repository.createNote(input, clearingDraft: draftKey, now: store.clock()) }
             committed = true
             do { try store.reload() }

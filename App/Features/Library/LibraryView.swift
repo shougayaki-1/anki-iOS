@@ -1,11 +1,12 @@
 import SwiftUI
 import UIKit
 
-enum LibraryDeckSheet: Identifiable {
-    case edit(UUID), create(parent: UUID?), importing(UUID?), exporting(UUID?)
+enum LibrarySheet: Identifiable {
+    case edit(UUID), create(parent: UUID?), importing(UUID?), exporting(UUID?), editNote(NoteItem)
 
     var id: String {
         switch self {
+        case .editNote(let item): return "note-\(item.noteID)"
         case .edit(let id): return "edit-\(id)"
         case .create(let parent): return "create-\(parent?.uuidString ?? "root")"
         case .importing(let id): return "import-\(id?.uuidString ?? "default")"
@@ -23,7 +24,7 @@ struct LibraryView: View {
     @State private var showingPausedDecks = false
     @State private var adding = false
     @State private var ocr = false
-    @State private var deckSheet: LibraryDeckSheet?
+    @State private var librarySheet: LibrarySheet?
     @State private var exportRequest: DeckExportRequest?
     @State private var search = ""
     @State private var editMode = EditMode.inactive
@@ -69,7 +70,7 @@ struct LibraryView: View {
                 .buttonStyle(PrimaryActionStyle())
                 .accessibilityIdentifier("emptyLibraryAdd")
                 if isFirstCard {
-                    Button("インポート") { selection.removeAll(); editMode = .inactive; deckSheet = .importing(activeDeckFilter) }
+                    Button("インポート") { selection.removeAll(); editMode = .inactive; librarySheet = .importing(activeDeckFilter) }
                         .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("emptyLibraryImport")
                 }
             }
@@ -119,18 +120,46 @@ struct LibraryView: View {
     private func libraryRows(_ rows: [LibraryTreeRow]) -> some View {
                 ForEach(rows) { row in
                     LibraryTreeRowView(row: row, store: store,
-                        cardRow: row.note.map { LibraryCardRow(card: $0.card, index: index, flag: cardMarks[$0.card.id]?.flag) },
+                        cardRow: row.note.map { LibraryCardRow(card: $0.card, index: index,
+                            flag: cardMarks[$0.card.id]?.flag, groupedCount: $0.cardIDs.count, groupedSuspended: $0.suspendedCount) },
                         isEditing: editMode.isEditing, hasSearch: hasSearch,
                         isSelected: row.note.map { $0.cardIDs.isSubset(of: selection) } ?? false,
                         isPartiallySelected: row.note.map { !selection.isDisjoint(with: $0.cardIDs) } ?? false,
                         savedExpansion: $savedExpansion, selection: $selection,
-                        deckSheet: $deckSheet, exportRequest: $exportRequest)
+                        librarySheet: $librarySheet, exportRequest: $exportRequest)
                         .equatable()
                 }
     }
+    private func selectionBar(rows: (active: [LibraryTreeRow], paused: [LibraryTreeRow])) -> some View {
+        let visible = rows.active.reduce(0) { $0 + ($1.note?.cardIDs.count ?? 0) }
+            + (showingPausedDecks ? rows.paused.reduce(0) { $0 + ($1.note?.cardIDs.count ?? 0) } : 0)
+        let hidden = results.cardCount - visible
+        return VStack(spacing: 4) {
+            if !loading && libraryFailure == nil && hidden > 0 {
+                Text("全選択には折り畳み内の\(hidden)枚も含まれます。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("検索して置換") { replacing = true }.disabled(loading || libraryFailure != nil)
+                Menu("選択", systemImage: "checkmark.circle") {
+                    Button(hasSearch || activeDeckFilter != nil
+                           ? "検索結果をすべて選択（\(results.cardCount)枚）" : "全\(results.cardCount)枚を選択") {
+                        selection = results.cardIDs
+                    }.disabled(loading || libraryFailure != nil).accessibilityIdentifier("selectAllLibraryCards")
+                    Button("選択を解除") { selection.removeAll() }.disabled(selection.isEmpty)
+                }
+                Spacer()
+                Button("一括操作") { bulkCommitted = false; bulkEditing = true }
+                    .buttonStyle(.borderedProminent).tint(Color("PrimaryAction")).foregroundStyle(Color.white)
+                    .disabled(selection.isEmpty || loading || libraryFailure != nil).accessibilityIdentifier("openBulkManagement")
+            }.frame(minHeight: 44)
+        }.padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
+    }
+
     var body: some View {
         let interval = PerformanceProbe.begin("Library.listBody")
         defer { PerformanceProbe.end(interval) }
+        let rows = partitionedRows
         return NavigationStack {
             List(selection: $selection) {
                 Section {
@@ -164,10 +193,10 @@ struct LibraryView: View {
                 if results.cardCount == 0 && !loading && libraryFailure == nil {
                     emptyLibrary
                 }
-                libraryRows(partitionedRows.active)
-                if !partitionedRows.paused.isEmpty {
+                libraryRows(rows.active)
+                if !rows.paused.isEmpty {
                     DisclosureGroup("休止中のデッキ", isExpanded: $showingPausedDecks) {
-                        libraryRows(partitionedRows.paused)
+                        libraryRows(rows.paused)
                     }
                 }
             }
@@ -231,19 +260,7 @@ struct LibraryView: View {
             .onChange(of: editMode) { _, mode in if !mode.isEditing { selection.removeAll() } }
             .safeAreaInset(edge: .bottom) {
                 if editMode.isEditing {
-                    HStack {
-                        Button("検索して置換") { replacing = true }.disabled(loading || libraryFailure != nil)
-                        Menu("選択", systemImage: "checkmark.circle") {
-                            Button("表示中を全選択") { selection = results.cardIDs }
-                                .disabled(loading || libraryFailure != nil).accessibilityIdentifier("selectAllLibraryCards")
-                            Button("選択を解除") { selection.removeAll() }
-                                .disabled(selection.isEmpty)
-                        }
-                        Spacer()
-                        Button("一括操作") { bulkCommitted = false; bulkEditing = true }
-                            .buttonStyle(.borderedProminent).tint(Color("PrimaryAction")).foregroundStyle(Color.white)
-                            .disabled(selection.isEmpty || loading || libraryFailure != nil).accessibilityIdentifier("openBulkManagement")
-                    }.padding().background(.regularMaterial)
+                    selectionBar(rows: rows)
                 }
             }
             .searchable(text: $search, prompt: "問題・解答・デッキ・タグを検索")
@@ -264,15 +281,15 @@ struct LibraryView: View {
                 } else {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("ライブラリ操作", systemImage: "ellipsis.circle") {
-                            Button("新規デッキを作成", systemImage: "folder.badge.plus") { deckSheet = .create(parent: nil) }
+                            Button("新規デッキを作成", systemImage: "folder.badge.plus") { librarySheet = .create(parent: nil) }
                                 .accessibilityIdentifier("createLibraryDeck")
                             Button("文字認識", systemImage: "text.viewfinder") { ocr = true }.accessibilityIdentifier("openOCR")
                             Section {
                                 Button("ファイルを取り込む", systemImage: "square.and.arrow.down") {
-                                    deckSheet = .importing(activeDeckFilter)
+                                    librarySheet = .importing(activeDeckFilter)
                                 }.accessibilityIdentifier("openImport")
                                 Button("デッキを書き出す", systemImage: "square.and.arrow.up") {
-                                    deckSheet = .exporting(activeDeckFilter)
+                                    librarySheet = .exporting(activeDeckFilter)
                                 }.disabled(store.decks.isEmpty).accessibilityIdentifier("openDeckExchange")
                             }
                             Section {
@@ -292,7 +309,7 @@ struct LibraryView: View {
             .sheet(isPresented: $bulkEditing, onDismiss: {
                 if bulkCommitted { selection.removeAll(); editMode = .inactive }
             }) {
-                BulkManagementView(store: store, selection: selection, didCommit: { bulkCommitted = true }) { committed in
+                BulkManagementView(store: store, selection: $selection, didCommit: { bulkCommitted = true }) { committed in
                     if committed { selection.removeAll(); editMode = .inactive }
                     bulkEditing = false
                 }
@@ -301,8 +318,10 @@ struct LibraryView: View {
                 TextReplacementView(store: store, resultIDs: results.cardIDs, selectedIDs: selection, initialDeckID: activeDeckFilter)
             }
             .sheet(isPresented: $adding) { NoteEditorView(store: store, item: nil, initialDeckID: activeDeckFilter) }
-            .sheet(item: $deckSheet) { destination in
+            .sheet(item: $librarySheet) { destination in
                 switch destination {
+                case .editNote(let item):
+                    NoteEditorView(store: store, item: item)
                 case .edit(let id):
                     NavigationStack { DeckEditorView(store: store, deckID: id) }
                 case .create(let parent):
@@ -339,7 +358,7 @@ struct LibraryTreeRowView: View, Equatable {
     let isPartiallySelected: Bool
     @Binding var savedExpansion: String
     @Binding var selection: Set<UUID>
-    @Binding var deckSheet: LibraryDeckSheet?
+    @Binding var librarySheet: LibrarySheet?
     @Binding var exportRequest: DeckExportRequest?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -394,6 +413,8 @@ struct LibraryTreeRowView: View, Equatable {
                     NavigationLink { NoteDetailView(store: store, cardID: note.card.id) } label: {
                         cardRow
                     }.padding(.leading, CGFloat(min(row.depth, 5)) * 12)
+                    .modifier(LibraryQuickEdit(store: store, cardID: note.card.id,
+                                               count: cardRow?.content.siblingCount ?? 1) { librarySheet = .editNote($0) })
                 }
             }
         }
@@ -436,9 +457,9 @@ struct LibraryTreeRowView: View, Equatable {
     }
 
     @ViewBuilder private func deckActions(_ deck: DeckTreeNode) -> some View {
-        Button("デッキを編集", systemImage: "pencil") { deckSheet = .edit(deck.id) }
+        Button("デッキを編集", systemImage: "pencil") { librarySheet = .edit(deck.id) }
             .accessibilityIdentifier("deckEdit-\(deck.id.uuidString)")
-        Button("子デッキを追加", systemImage: "folder.badge.plus") { deckSheet = .create(parent: deck.id) }
+        Button("子デッキを追加", systemImage: "folder.badge.plus") { librarySheet = .create(parent: deck.id) }
         if deck.isStudyPaused && !deck.isDirectlyPaused {
             Text("再開するには親デッキの休止を解除してください。")
         }
@@ -447,7 +468,7 @@ struct LibraryTreeRowView: View, Equatable {
             store.toggleStudyPaused(deck.id)
         }
         Section {
-            Button("このデッキに取り込む", systemImage: "square.and.arrow.down") { deckSheet = .importing(deck.id) }
+            Button("このデッキに取り込む", systemImage: "square.and.arrow.down") { librarySheet = .importing(deck.id) }
             Button("このデッキを書き出す", systemImage: "square.and.arrow.up") {
                 guard exportRequest == nil else { return }
                 exportRequest = DeckExportRequest(rootID: deck.id, store: store)
@@ -456,25 +477,63 @@ struct LibraryTreeRowView: View, Equatable {
     }
 }
 
+private struct LibraryQuickEdit: ViewModifier {
+    let store: StudyStore
+    let cardID: UUID
+    let count: Int
+    let present: (NoteItem) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .swipeActions(edge: .trailing) {
+                Button("編集", systemImage: "pencil", action: edit).tint(Color("PrimaryAction"))
+            }
+            .contextMenu {
+                Button(count > 1 ? "問題を編集（全\(count)枚）" : "編集", systemImage: "pencil", action: edit)
+            }
+    }
+
+    private func edit() {
+        do {
+            guard let item = try store.repository.noteItems(cardID: cardID).first else { throw StudyError.missingRecord }
+            present(item)
+        } catch { store.failure = error.localizedDescription }
+    }
+}
+
 struct LibraryCardRow: View, Equatable {
     let content: LibraryRowContent
     var flag: CardFlag? = nil
+    let groupedCount: Int?
+    let groupedSuspended: Int
 
-    init(card: LibraryCard, index: LibraryIndex?, flag: CardFlag? = nil) {
+    init(card: LibraryCard, index: LibraryIndex?, flag: CardFlag? = nil,
+         groupedCount: Int? = nil, groupedSuspended: Int = 0) {
+        self.groupedCount = groupedCount
+        self.groupedSuspended = groupedSuspended
         content = index?.rowContents[card.id] ?? LibraryRowContent(question: "カードを表示できません",
             kindTitle: index?.notes[card.noteID]?.kind.title ?? "", siblingCount: index?.siblingCounts[card.noteID] ?? 1,
             isSuspended: card.isSuspended)
         self.flag = flag
     }
 
+    private var suspensionLabel: String {
+        if let groupedCount, groupedCount > 1 {
+            return groupedSuspended == 0 ? "" : " · \(groupedSuspended)枚停止中"
+        }
+        return content.isSuspended ? " · 停止中" : ""
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let flag { CardFlagLabel(flag: flag) }
             Text(content.question).lineLimit(2)
-            if content.siblingCount > 1 {
-                Text("同じノートから\(content.siblingCount)枚").font(.caption).foregroundStyle(.secondary)
+            if let groupedCount, content.siblingCount > 1 {
+                Text(groupedCount == content.siblingCount
+                     ? "この問題から\(groupedCount)枚" : "一致 \(groupedCount)枚 / この問題から全\(content.siblingCount)枚")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Text(content.kindTitle + (content.isSuspended ? " · 停止中" : ""))
+            Text(content.kindTitle + suspensionLabel)
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -485,15 +544,29 @@ struct NoteDetailView: View {
     let cardID: UUID
     @Environment(\.dismiss) private var dismiss
     @State private var editing = false
-    @State private var confirmingDelete = false
+    @State private var deletion: Deletion?
+    @State private var deleting = false
     @State private var item: NoteItem?
-    @State private var siblingCount = 0
+    @State private var siblings: [Sibling] = []
+    private struct Sibling: Identifiable { let id: UUID; let title: String }
+    private struct Deletion {
+        let noteID: UUID
+        let cardIDs: Set<UUID>
+        let revision: Int
+        let repository: StudyRepository
+        var title: String { "この問題とカード\(cardIDs.count)枚を削除しますか？" }
+    }
     @State private var detailFailure: String?
 
     var body: some View {
         Group {
             if let item {
                 List {
+                    if siblings.count > 1 {
+                        Picker("表示するカード", selection: Binding(get: { item.cardID }, set: load)) {
+                            ForEach(siblings) { sibling in Text(sibling.title).tag(sibling.id) }
+                        }.accessibilityIdentifier("noteSiblingPicker")
+                    }
                     Section("問題") { Text(item.content.question).textSelection(.enabled) }
                     if let id = item.sourceContent.imageID {
                         Section("画像") {
@@ -507,6 +580,12 @@ struct NoteDetailView: View {
                     Section("解答") { Text(item.content.answer).textSelection(.enabled) }
                     if !item.content.explanation.isEmpty { Section("解説") { Text(item.content.explanation) } }
                     if !item.tagNames.isEmpty { Section("タグ") { Text(item.tagNames.joined(separator: "、")) } }
+                    Section("このカードだけ") {
+                        Toggle("無期限で停止", isOn: Binding(get: { item.isSuspended }, set: { value in
+                            store.perform { try store.repository.setSuspended(cardID: item.cardID, value: value, now: store.clock()) }
+                        })).accessibilityIdentifier("suspendNoteCard")
+                        CardMarkControls(store: store, item: item)
+                    }
                     Section("学習状態") {
                         LabeledContent("形式", value: item.kind.title)
                         LabeledContent("回答方法", value: item.responseMode.title)
@@ -516,38 +595,98 @@ struct NoteDetailView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         Text(LearningStatePresentation(state: item.summary.state).availability(suspended: item.isSuspended, due: item.summary.dueDate, now: store.clock()))
                             .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("noteAvailability")
-                        LabeledContent("このノートのカード", value: "\(siblingCount)枚")
                         LabeledContent("このカードの延べ回答回数", value: "\(item.summary.repetitions)回")
                         LabeledContent("忘却回数", value: "\(item.summary.lapses)")
                         if item.summary.state != "new" {
                             LabeledContent("次回復習", value: item.summary.dueDate.formatted())
                                 .accessibilityIdentifier("noteDue")
                         }
-                        CardMarkControls(store: store, item: item)
-                        Toggle("無期限で停止", isOn: Binding(get: { item.isSuspended }, set: { value in
-                            store.perform { try store.repository.setSuspended(cardID: cardID, value: value, now: store.clock()) }
-                        }))
                     }
-                    Section { Button("カードを削除", role: .destructive) { confirmingDelete = true } }
+                    Section {
+                        if siblings.count > 1 {
+                            Text("同じ問題から作った\(siblings.count)枚すべてが編集・削除の対象です。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("この問題とカード\(siblings.count)枚を削除", role: .destructive) {
+                            deletion = Deletion(noteID: item.noteID, cardIDs: Set(siblings.map(\.id)),
+                                                revision: store.repository.mutationRevision, repository: store.repository)
+                        }.accessibilityIdentifier("deleteNote")
+                    } header: { Text("問題全体") }
                 }
+                .disabled(deleting)
+                .navigationBarBackButtonHidden(deleting)
                 .navigationTitle(item.kind.title)
-                .toolbar { Button("編集") { editing = true }.accessibilityIdentifier("editNote") }
+                .toolbar {
+                    Button(siblings.count > 1 ? "編集（全\(siblings.count)枚）" : "編集") { editing = true }
+                        .disabled(deleting).accessibilityIdentifier("editNote")
+                }
                 .sheet(isPresented: $editing) { NoteEditorView(store: store, item: item) }
-                .confirmationDialog("このノートの\(siblingCount)枚のカードを削除しますか？", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                    Button("削除", role: .destructive) {
-                        if store.perform({ try store.repository.deleteNote(id: item.noteID) }) { dismiss() }
-                    }
-                } message: { Text("同じノートの問題・解答とすべての兄弟カードを削除します。過去の回答履歴は残ります。") }
+                .confirmationDialog(deletion?.title ?? "", isPresented: Binding(
+                    get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+                ), titleVisibility: .visible, presenting: deletion) { target in
+                    Button("削除", role: .destructive) { delete(target) }
+                    Button("キャンセル", role: .cancel) {}
+                } message: { _ in
+                    Text("関連する編集・回答下書きも削除されます。過去の回答履歴は残ります。")
+                }
             } else if let detailFailure {
                 ContentUnavailableView("カードを読み込めません", systemImage: "exclamationmark.triangle", description: Text(detailFailure))
             } else { ContentUnavailableView("カードがありません", systemImage: "rectangle") }
         }
         .task(id: store.dataRevision) {
+            if !deleting { load(item?.cardID ?? cardID) }
+        }
+    }
+
+    private func load(_ id: UUID) {
+        do {
+            let repository = store.repository
+            var loaded = try repository.noteItems(cardID: id).first
+            // Editing can remove the currently displayed reverse, mask or cloze.
+            // Stay on the same note, never switch to an unrelated search result.
+            if loaded == nil, let previous = item, let next = try repository.siblingVariants(noteID: previous.noteID).values.first {
+                loaded = try repository.noteItems(cardID: next).first
+            }
+            guard let loaded else { item = nil; siblings = []; return }
+            let ids = try repository.siblingVariants(noteID: loaded.noteID)
+            let ordered = try CardGeneration.variants(kind: loaded.kind, content: loaded.sourceContent)
+            let keys = ordered + Set(ids.keys).subtracting(ordered).sorted()
+            siblings = keys.enumerated().compactMap { index, variant in
+                guard let id = ids[variant] else { return nil }
+                let title: String
+                switch loaded.kind {
+                case .basic, .written: title = variant == "basic:reverse" ? "裏から表" : "表から裏"
+                case .cloze: title = "穴埋め \(variant.dropFirst("cloze:".count))"
+                case .imageOcclusion: title = "マスク \(index + 1)"
+                }
+                return Sibling(id: id, title: title)
+            }
+            guard siblings.contains(where: { $0.id == loaded.cardID }) else { throw StudyError.missingRecord }
+            item = loaded; detailFailure = nil
+        } catch { detailFailure = error.localizedDescription; item = nil; siblings = [] }
+    }
+
+    private func delete(_ target: Deletion) {
+        guard !deleting else { return }
+        deleting = true
+        Task {
+            defer { deleting = false }
             do {
-                let loaded = try store.repository.noteItems(cardID: cardID).first
-                let count = try loaded.map { try store.repository.siblingCardCount(noteID: $0.noteID) } ?? 0
-                item = loaded; siblingCount = count; detailFailure = nil
-            } catch { detailFailure = error.localizedDescription; item = nil }
+                guard target.repository === store.repository,
+                      target.revision == store.repository.mutationRevision else { throw BulkEditError.staleSelection }
+                try await store.createRestorePoint("問題の削除")
+                var committed = false
+                store.perform {
+                    guard target.repository === store.repository,
+                          target.revision == store.repository.mutationRevision else { throw BulkEditError.staleSelection }
+                    try store.repository.deleteNote(id: target.noteID, expectedCardIDs: target.cardIDs)
+                    committed = true
+                }
+                if committed { dismiss() } else { load(item?.cardID ?? cardID) }
+            } catch {
+                store.failure = error.localizedDescription
+                load(item?.cardID ?? cardID)
+            }
         }
     }
 }
@@ -569,7 +708,7 @@ private enum BulkOperation: String, CaseIterable {
 
 private struct BulkManagementView: View {
     @Bindable var store: StudyStore
-    let selection: Set<UUID>
+    @Binding var selection: Set<UUID>
     let didCommit: () -> Void
     let close: (Bool) -> Void
     @State private var operation = BulkOperation.move
@@ -599,7 +738,7 @@ private struct BulkManagementView: View {
                     Button("ライブラリへ戻る") { close(true) }.accessibilityIdentifier("closeBulkResult")
                 } else {
                     Section {
-                        Text("選択カード: \(selection.count)枚")
+                        Text("選択したカード \(selection.count)枚")
                         Picker("操作", selection: $operation) {
                             ForEach(BulkOperation.allCases, id: \.self) { Text($0.title).tag($0) }
                         }.accessibilityIdentifier("bulkOperation")
@@ -619,14 +758,19 @@ private struct BulkManagementView: View {
                     }
                     if let preview {
                         Section("変更プレビュー") {
-                            Text("選択 \(preview.selectedCount)枚 / 対象 \(preview.notes.count)ノート・\(preview.cards.count)枚")
-                                .accessibilityIdentifier("bulkTargetCounts")
-                            Text("変更: \(preview.changedNotes.count)ノート・\(preview.changedCount)枚").accessibilityIdentifier("bulkChangeCounts")
-                            Text(preview.detail)
-                            if case .suspended = preview.action {} else {
-                                Text("選択カードが属するノート単位で変更します。選んでいない兄弟カードも含まれます。")
-                                    .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                            if preview.additionalCount > 0 {
+                                Label("選択\(preview.selectedCount)枚 → 対象\(preview.targetCount)枚", systemImage: "exclamationmark.triangle")
+                                    .font(.headline).accessibilityIdentifier("bulkExpandedCount")
+                                Text("同じ問題から作った、選択していない\(preview.additionalCount)枚も対象です。")
                             }
+                            if case .suspended = preview.action {
+                                Text("対象 \(preview.targetCount)枚").accessibilityIdentifier("bulkTargetCounts")
+                                Text("変更: \(preview.changedCount)枚").accessibilityIdentifier("bulkChangeCounts")
+                            } else {
+                                Text("対象 \(preview.notes.count)ノート・\(preview.targetCount)枚").accessibilityIdentifier("bulkTargetCounts")
+                                Text("変更: \(preview.changedNotes.count)ノート・\(preview.changedCount)枚").accessibilityIdentifier("bulkChangeCounts")
+                            }
+                            Text(preview.detail)
                             if preview.changedCount == 0 { Text("変更対象はありません。すでに指定した状態です。") }
                             DisclosureGroup("対象ノートを確認（\(preview.rows.count)件）") {
                                 ForEach(preview.rows) { row in
@@ -651,6 +795,10 @@ private struct BulkManagementView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("閉じる") { close(result != nil) }.disabled(checkpointWorking).accessibilityIdentifier("closeBulkManagement") }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完了") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }.accessibilityIdentifier("dismissBulkKeyboard") }
             }
+            .onChange(of: selection) { _, _ in
+                confirmDelete = false
+                preview = nil
+            }
             .onChange(of: operation) { _, _ in preview = nil }
             .onChange(of: destination) { _, _ in preview = nil }
             .onChange(of: tagText) { _, _ in preview = nil }
@@ -669,13 +817,23 @@ private struct BulkManagementView: View {
         do { preview = try store.repository.previewBulkEdit(cardIDs: selection, action: action) }
         catch { preview = nil; failure = error.localizedDescription }
     }
+    private func matchesSelection(_ value: BulkEditPreview) -> Bool {
+        guard selection == value.selection, preview?.selection == value.selection else {
+            preview = nil
+            failure = "選択対象が変わりました。もう一度プレビューを確認してください。"
+            return false
+        }
+        return true
+    }
     private func commit(_ value: BulkEditPreview) {
-        guard result == nil, !checkpointWorking else { return }
+        guard result == nil, !checkpointWorking, matchesSelection(value) else { return }
         checkpointWorking = true
         Task {
             defer { checkpointWorking = false }
             do { try await store.createRestorePoint("ライブラリの一括操作") }
             catch { failure = error.localizedDescription; return }
+            // The restore point can suspend while the library refreshes its selection.
+            guard matchesSelection(value) else { return }
             let targetName = operation == .move ? store.decks.first(where: { $0.id == destination })?.name : nil
             var receipt: BulkEditResult?
             let refreshed = store.perform { receipt = try store.repository.applyBulkEdit(value, now: store.clock()) }
@@ -973,6 +1131,7 @@ struct AdvancedLibrarySearchView: View {
     @State private var selection: Set<UUID> = []
     @State private var editMode = EditMode.inactive
     @State private var bulk = false
+    @State private var editingNote: NoteItem?
     @State private var practice: WeakPracticeSession?
     @Environment(\.scenePhase) private var scenePhase
     @State private var refresh = 0
@@ -1010,8 +1169,11 @@ struct AdvancedLibrarySearchView: View {
                 NavigationLink { NoteDetailView(store: store, cardID: card.id) } label: {
                     LibraryCardRow(card: card, index: index)
                 }.tag(card.id)
+                .modifier(LibraryQuickEdit(store: store, cardID: card.id,
+                                           count: index?.siblingCounts[card.noteID] ?? 1) { editingNote = $0 })
             }
         }
+        .sheet(item: $editingNote) { NoteEditorView(store: store, item: $0) }
         .navigationTitle("詳細検索")
         .searchable(text: $preferences.current.text, prompt: "問題・解答・デッキ・タグ")
         .environment(\.editMode, $editMode)
@@ -1021,7 +1183,7 @@ struct AdvancedLibrarySearchView: View {
         .safeAreaInset(edge: .bottom) {
             HStack {
                 if editMode.isEditing {
-                    Button("全選択") { selection = results.cardIDs }
+                    Button("検索結果をすべて選択（\(results.cardCount)枚）") { selection = results.cardIDs }
                     Button("一括操作（\(selection.count)枚）") { bulk = true }.disabled(selection.isEmpty)
                 } else {
                     Button("検索結果でカスタム学習") {
@@ -1057,15 +1219,15 @@ struct AdvancedLibrarySearchView: View {
         .task {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                if scenePhase == .active { refresh += 1 }
+                if scenePhase == .active && !bulk { refresh += 1 }
             }
         }
         .onChange(of: preferences.current) { _, _ in selection.removeAll() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { refresh += 1 } }
+        .onChange(of: scenePhase) { _, phase in if phase == .active && !bulk { refresh += 1 } }
         .onDisappear { if restored { persist() } }
         .sheet(isPresented: $filters) { filterSheet }
-        .sheet(isPresented: $bulk) {
-            BulkManagementView(store: store, selection: selection, didCommit: { selection.removeAll(); refresh += 1 }) { _ in bulk = false }
+        .sheet(isPresented: $bulk, onDismiss: { refresh += 1 }) {
+            BulkManagementView(store: store, selection: $selection, didCommit: { selection.removeAll() }) { _ in bulk = false }
         }
         .sheet(item: $practice) { session in
             WeakPracticeView(store: store, initial: session, conditions: "詳細検索の結果 \(results.cardCount)枚・練習のみ", customSearch: true)

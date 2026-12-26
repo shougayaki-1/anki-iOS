@@ -399,10 +399,11 @@ final class StudyRepository {
         }
     }
 
-    func deleteNote(id: UUID) throws {
+    func deleteNote(id: UUID, expectedCardIDs: Set<UUID>? = nil) throws {
         try transaction {
             let removed = try cards().filter { $0.noteID == id }
             let ids = Set(removed.map(\.id))
+            if let expectedCardIDs, ids != expectedCardIDs { throw BulkEditError.staleSelection }
             if let draft = try session() {
                 if let cardID = draft.cardID, ids.contains(cardID) {
                     draft.cardID = nil; try clearOrderingDraft(); draft.typedDraft = ""; draft.answerRevealed = false; draft.activeSince = nil
@@ -506,6 +507,16 @@ final class StudyRepository {
             result.append(contentsOf: try context.fetch(descriptor(batch)))
         }
         return result
+    }
+
+    func siblingVariants(noteID: UUID) throws -> [String: UUID] {
+        var fetch = FetchDescriptor<StudyCard>(predicate: #Predicate { $0.noteID == noteID })
+        fetch.propertiesToFetch = [\.id, \.variantKey]
+        var variants = [String: UUID]()
+        for card in try context.fetch(fetch) {
+            guard variants.updateValue(card.id, forKey: card.variantKey) == nil else { throw StudyError.invalidContent }
+        }
+        return variants
     }
 
     func siblingCardCount(noteID: UUID) throws -> Int {

@@ -404,6 +404,13 @@ struct BulkEditPreview {
     let changedNotes: Set<UUID>, changedCards: Set<UUID>
     let detail: String
     var selectedCount: Int { selection.count }
+    // cards also retains unselected siblings to detect conflicting edits. Those
+    // siblings are never suspension targets, even when the preview tracks them.
+    var targetCount: Int {
+        if case .suspended = action { return selectedCount }
+        return cards.count
+    }
+    var additionalCount: Int { targetCount - selectedCount }
     var changedCount: Int { changedCards.count }
 }
 
@@ -601,6 +608,7 @@ struct LibraryResults {
 struct LibraryNoteRow: Identifiable {
     let card: LibraryCard
     let cardIDs: Set<UUID>
+    let suspendedCount: Int
     var id: UUID { card.noteID }
 }
 
@@ -632,7 +640,11 @@ struct LibraryTreeProjection {
             }
             groups[deck] = order.compactMap { id in
                 guard let cards = byNote[id], let first = cards.first else { return nil }
-                return LibraryNoteRow(card: first, cardIDs: Set(cards.map(\.id)))
+                // Adding the reverse later can put it first by creation date.
+                // Only prefer the front when it is part of this result.
+                let representative = cards.first { $0.variantKey == "basic:front" } ?? first
+                return LibraryNoteRow(card: representative, cardIDs: Set(cards.map(\.id)),
+                                      suspendedCount: cards.lazy.filter(\.isSuspended).count)
             }
         }
         notesByDeck = groups
