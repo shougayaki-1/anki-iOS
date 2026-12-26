@@ -156,6 +156,15 @@ struct LibraryView: View {
             + (showingPausedDecks ? rows.paused.reduce(0) { $0 + ($1.note?.cardIDs.count ?? 0) } : 0)
         let hidden = usesCardResults ? 0 : results.cardCount - visible
         return VStack(spacing: 4) {
+            LibrarySearchActions {
+                HStack {
+                    Text("選択: \(selection.count)枚")
+                        .font(.subheadline).accessibilityIdentifier("searchSelectionCount")
+                    Spacer()
+                    Button("完了", action: finishSelection)
+                        .frame(minWidth: 44, minHeight: 44).accessibilityIdentifier("finishSearchSelection")
+                }
+            }
             if canUseResults && hidden > 0 {
                 Text("全選択には折り畳み内の\(hidden)枚も含まれます。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -253,6 +262,17 @@ struct LibraryView: View {
                 Button("絞り込み", systemImage: conditions.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") {
                     filters = true
                 }.buttonStyle(.borderless).accessibilityIdentifier("libraryFilters")
+                // iPhone hides the navigation bar actions while search is active.
+                LibrarySearchActions {
+                    if !editMode.isEditing {
+                        Menu("検索結果の操作", systemImage: "ellipsis.circle") {
+                            practiceAction
+                            cardActions
+                        }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityIdentifier("searchResultMenu")
+                    }
+                }
             }
             if conditions.hasFilters {
                 LibraryFilterChips(store: store, conditions: $conditions, clearAll: clearSearch)
@@ -454,13 +474,31 @@ struct LibraryView: View {
         .modifier(DeckExportPresentation(store: store, request: $exportRequest))
     }
 
+    private func finishSelection() {
+        selection.removeAll()
+        editMode = .inactive
+    }
+
+    private var practiceAction: some View {
+        Button(hasSearch ? "検索結果で練習" : "すべてのカードで練習", systemImage: "play") { startPractice() }
+            .accessibilityIdentifier("libraryPractice").disabled(!canUseResults || results.cardCount == 0)
+    }
+
+    @ViewBuilder private var cardActions: some View {
+        Button("検索して置換", systemImage: "text.magnifyingglass") { replacing = true }
+            .disabled(!canUseResults)
+        Button("カードを選択", systemImage: "checkmark.circle") {
+            selection.removeAll(); editMode = .active
+        }.disabled(results.cardCount == 0 || !canUseResults).accessibilityIdentifier("selectLibraryCards")
+    }
+
     @ToolbarContentBuilder private var libraryToolbar: some ToolbarContent {
         if editMode.isEditing {
             ToolbarItem(placement: .topBarLeading) {
                 Text("選択: \(selection.count)枚").accessibilityIdentifier("bulkSelectionCount")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("完了") { selection.removeAll(); editMode = .inactive }
+                Button("完了", action: finishSelection)
                     .accessibilityIdentifier("finishLibrarySelection")
             }
         } else {
@@ -470,8 +508,7 @@ struct LibraryView: View {
                     Button("苦手カード・重点練習", systemImage: "scope") { destination = .weak }
                         .accessibilityIdentifier("openWeakCards")
                     Button("フラグ付きカード", systemImage: "flag") { destination = .flagged }
-                    Button(hasSearch ? "検索結果で練習" : "すべてのカードで練習", systemImage: "play") { startPractice() }
-                        .accessibilityIdentifier("libraryPractice").disabled(!canUseResults || results.cardCount == 0)
+                    practiceAction
                 }.accessibilityIdentifier("libraryStudyMenu")
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -488,11 +525,7 @@ struct LibraryView: View {
                         }.disabled(store.decks.isEmpty).accessibilityIdentifier("openDeckExchange")
                     }
                     Section {
-                        Button("検索して置換", systemImage: "text.magnifyingglass") { replacing = true }
-                            .disabled(!canUseResults)
-                        Button("カードを選択", systemImage: "checkmark.circle") {
-                            selection.removeAll(); editMode = .active
-                        }.disabled(results.cardCount == 0 || !canUseResults).accessibilityIdentifier("selectLibraryCards")
+                        cardActions
                     }
                     Button("登録枚数の見方", systemImage: "info.circle") { explainingCounts = true }
                 }.accessibilityIdentifier("libraryActions")
@@ -1296,20 +1329,34 @@ private func stateTitle(_ state: LibrarySearchState) -> String {
     state == .suspended ? "停止" : (state == .all ? "すべて" : LearningStatePresentation(state: state.rawValue).title)
 }
 
+private struct LibrarySearchActions<Content: View>: View {
+    @Environment(\.isSearching) private var isSearching
+    @ViewBuilder let actions: () -> Content
+
+    var body: some View {
+        if isSearching { actions() }
+    }
+}
+
 private struct LibraryFilterChips: View {
     let store: StudyStore
     @Binding var conditions: LibrarySearchConditions
     let clearAll: () -> Void
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack {
-                ForEach(chips, id: \.id) { chip in
-                    Button { chip.clear() } label: { Label(chip.title, systemImage: "xmark.circle.fill") }
-                        .buttonStyle(.bordered).accessibilityHint("この条件を解除します")
-                        .accessibilityIdentifier("clearFilter-" + chip.id)
-                }
-                Button("すべて解除", action: clearAll).buttonStyle(.borderless).accessibilityIdentifier("clearLibraryFilters")
+        HStack {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(chips, id: \.id) { chip in
+                        Button { chip.clear() } label: { Label(chip.title, systemImage: "xmark.circle.fill") }
+                            .buttonStyle(.bordered).accessibilityHint("この条件を解除します")
+                            .accessibilityIdentifier("clearFilter-" + chip.id)
+                    }
+                }.frame(minHeight: 44)
             }
+            Button("全解除", action: clearAll)
+                .font(.subheadline).fixedSize().buttonStyle(.borderless)
+                .frame(minWidth: 44, minHeight: 44).accessibilityLabel("検索条件をすべて解除")
+                .accessibilityIdentifier("clearLibraryFilters")
         }
     }
     private struct Chip { let id: String; let title: String; let clear: () -> Void }
