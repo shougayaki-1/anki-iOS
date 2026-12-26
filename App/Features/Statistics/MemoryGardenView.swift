@@ -4,34 +4,17 @@ struct MemoryGrowthSection: View {
     let store: StudyStore
     let groups: [MemoryGrowthGroup]
     @State private var selected: GardenStage?
-    @State private var growth: GardenGrowth?
-    @State private var growthProgress = 1.0
-    @State private var visible = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     private var total: Int { groups.reduce(0) { $0 + $1.cards.count } }
     private var chosen: MemoryGrowthGroup? { groups.first { $0.stage == selected } }
 
     var body: some View {
-        DashboardCard(title: "記憶の庭", subtitle: "学んだ記憶を、少しずつ育てる") {
+        DashboardCard(title: "現在の内訳", subtitle: "停止カード・休止デッキを除く") {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text((groups.last?.cards.count ?? 0).formatted())
                     .font(.system(size: 34, weight: .bold, design: .rounded)).foregroundStyle(Color.accentColor)
                 Text("枚が長期定着（推定）").font(.subheadline)
             }
-            MemoryGardenScene(counts: groups.map { $0.cards.count }, selected: selected, growingFrom: growth?.from, growingTo: growth?.to, progress: growthProgress)
-                .frame(height: 180)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
-                .onGeometryChange(for: Bool.self) { geometry in
-                    let frame = geometry.frame(in: .global)
-                    return frame.minY >= 60 && frame.maxY <= UIScreen.main.bounds.height - 100
-                } action: { visible = $0 }
-                .accessibilityLabel("記憶の庭、対象\(total)枚。植物は構成比を表す象徴です。")
-                .accessibilityIdentifier("memoryGarden")
-            if let growth {
-                Text("学習で、\(growth.from.title)から\(growth.to.title)へ")
-                    .font(.caption.weight(.medium)).foregroundStyle(Color.accentColor).accessibilityIdentifier("gardenGrowthStatus")
-            }
+            MemoryGardenPlot(store: store, groups: groups, selected: selected, height: 180)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(groups) { group in
                     Button { selected = selected == group.stage ? nil : group.stage } label: {
@@ -73,19 +56,51 @@ struct MemoryGrowthSection: View {
             }
             Text(total == 0 ? "まだ静かな庭です。対象カードを追加するか、絞り込みを変更してください。" : "停止・休止を除く\(total)枚。植物の本数は象徴です。分類を選ぶと対象カードを確認できます。")
                 .font(.caption).foregroundStyle(.secondary)
-            Divider()
-            NavigationLink { MemoryAnalysisView(store: store) } label: {
-                HStack {
-                    Text("正確な記憶統計を見る")
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.caption)
-                }.font(.subheadline).frame(minHeight: 44)
-            }.accessibilityIdentifier("gardenStatistics")
             Text("花はReview状態・Stability 21日以上のFSRS推定。永久記憶の保証ではありません。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
-        .task(id: visible && store.selectedTab == 2 && scenePhase == .active) {
-            guard visible, store.selectedTab == 2, scenePhase == .active else { growth = nil; growthProgress = 1; return }
+        // A scope change is a new landscape, never a growth event.
+        .onChange(of: store.statisticsScope) { _, _ in selected = nil }
+    }
+}
+
+// The summary and the full garden share one claim path. The store only
+// hands out verified growth from a saved answer once, even after navigation.
+struct MemoryGardenPlot: View {
+    let store: StudyStore
+    let groups: [MemoryGrowthGroup]
+    var selected: GardenStage?
+    let height: CGFloat
+    @State private var growth: GardenGrowth?
+    @State private var growthProgress = 1.0
+    @State private var visible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    private var total: Int { groups.reduce(0) { $0 + $1.cards.count } }
+
+    var body: some View {
+        let canShowGrowth = visible && store.selectedTab == 2 && scenePhase == .active
+        VStack(alignment: .leading, spacing: 6) {
+            MemoryGardenScene(counts: groups.map { $0.cards.count }, selected: selected, growingFrom: growth?.from, growingTo: growth?.to, progress: growthProgress)
+                .frame(height: height)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .onGeometryChange(for: Bool.self) { geometry in
+                    let frame = geometry.frame(in: .global)
+                    return frame.minY >= 60 && frame.maxY <= UIScreen.main.bounds.height - 100
+                } action: { visible = $0 }
+                .accessibilityLabel("記憶の庭、対象\(total)枚。植物は構成比を表す象徴です。")
+                .accessibilityIdentifier("memoryGarden")
+            if let growth {
+                Text("学習で、\(growth.from.title)から\(growth.to.title)へ")
+                    .font(.caption.weight(.medium)).foregroundStyle(Color.accentColor).accessibilityIdentifier("gardenGrowthStatus")
+            }
+        }
+        .task(id: canShowGrowth) {
+            guard canShowGrowth else { growth = nil; growthProgress = 1; return }
+            // Let the tab transition and first layout settle before claiming a
+            // saved event. A cancelled task must not consume it for the next view.
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            guard !Task.isCancelled, visible, store.selectedTab == 2, scenePhase == .active else { return }
             let claimed = store.claimGardenGrowth(groups: groups)
             #if DEBUG
             let forcedReduction = ProcessInfo.processInfo.arguments.contains("-study-test-reduce-motion")
@@ -103,8 +118,6 @@ struct MemoryGrowthSection: View {
         .onDisappear { growth = nil; growthProgress = 1 }
         .onChange(of: scenePhase) { _, phase in if phase != .active { growth = nil; growthProgress = 1 } }
         .onChange(of: reduceMotion) { _, _ in growth = nil; growthProgress = 1 }
-        // A scope change is a new landscape, never a growth event.
-        .onChange(of: store.statisticsScope) { _, _ in selected = nil }
     }
 }
 

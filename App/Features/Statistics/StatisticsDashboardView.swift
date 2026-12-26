@@ -1,102 +1,385 @@
 import SwiftUI
 import Charts
 
+enum StatisticsDestination: Hashable {
+    case day(Date?), garden, forecast, details, achievements, typedAnswers
+}
+
 struct StatisticsView: View {
     @Bindable var store: StudyStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @State private var historyDays = 7
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    filters
-                    if store.statisticsLoading {
-                        ProgressView("記録を集計しています…").frame(maxWidth: .infinity, minHeight: 160)
-                    } else if let error = store.statisticsError {
-                        ContentUnavailableView("記録を集計できません", systemImage: "exclamationmark.triangle", description: Text(error))
-                        Button("再試行") { store.refreshStatistics() }
-                    } else if let stats = store.statistics {
-                        LearningSummarySection(store: store, stats: stats, days: historyDays)
-                        StudyInsightsSection(store: store, insights: stats.insights[historyDays] ?? [])
-                        MemoryGrowthSection(store: store, groups: stats.growth)
-                        StudyCalendarSection(store: store, stats: stats)
-                        DashboardForecastSection(store: store, stats: stats)
-                        MemoryInsightsSection(store: store, stats: stats)
-                        DashboardCard(title: "もっと詳しく", subtitle: "実績の内訳と、続けてきた足あと") {
-                            NavigationLink { StatisticsDetailsView(store: store) } label: {
-                                Label("回答推移・評価・学習時間", systemImage: "chart.xyaxis.line")
-                            }.accessibilityIdentifier("openStatisticsDetails")
-                            Divider()
-                            NavigationLink { AchievementHistoryView(store: store) } label: {
-                                Label("達成履歴", systemImage: "medal")
+                StatisticsContent(store: store) { stats in
+                    VStack(alignment: .leading, spacing: 16) {
+                        TodaySection(store: store, stats: stats)
+                        RecentStudyWeek(stats: stats)
+                        GardenPreview(store: store, groups: stats.growth)
+                        if let tomorrow = stats.scheduledDays.dropFirst().first {
+                            NavigationLink(value: StatisticsDestination.forecast) {
+                                HStack {
+                                    Label("明日の復習予定", systemImage: "calendar")
+                                    Spacer()
+                                    Text("\(tomorrow.scheduled)枚").fontWeight(.semibold)
+                                    dashboardChevron
+                                }
+                                .dashboardPanel()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("dashboardForecast")
+                        }
+                        if let insight = stats.insights[7]?.first {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("記録からの気づき").font(.headline)
+                                StudyInsightLink(store: store, insight: insight)
+                            }.dashboardPanel()
+                        }
+                        VStack(spacing: 0) {
+                            NavigationLink(value: StatisticsDestination.achievements) {
+                                HStack {
+                                    Label("達成履歴", systemImage: "medal")
+                                    Spacer()
+                                    Text("全デッキ").font(.caption).foregroundStyle(.secondary)
+                                    dashboardChevron
+                                }.frame(minHeight: 48).contentShape(Rectangle())
                             }.accessibilityIdentifier("dashboardAchievements")
                             Divider()
-                            NavigationLink("保存したタイピング回答") { TypedAnswerHistoryView(store: store) }
+                            NavigationLink(value: StatisticsDestination.typedAnswers) {
+                                HStack {
+                                    Label("保存したタイピング回答", systemImage: "keyboard")
+                                    Spacer()
+                                    dashboardChevron
+                                }.frame(minHeight: 48).contentShape(Rectangle())
+                            }.accessibilityIdentifier("typedAnswerHistory")
                         }
+                        .buttonStyle(.plain)
+                        .dashboardPanel(vertical: 4)
                     }
                 }
-                .padding(20)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: historyDays)
+                .padding(16)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("記録")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $store.showingAchievementHistory) { AchievementHistoryView(store: store) }
-            .toolbar { Button("更新", systemImage: "arrow.clockwise") { store.refreshStatistics() }.disabled(store.statisticsLoading) }
-            .task(id: store.selectedTab) {
-                guard store.selectedTab == 2 else { return }
-                store.refreshStatistics()
-                var key = boundary
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(30))
-                    guard !Task.isCancelled else { return }
-                    if key != boundary { key = boundary; store.refreshStatistics() }
-                }
-            }
-            .onChange(of: store.statisticsScope) { _, _ in store.refreshStatistics() }
-            .onChange(of: scenePhase) { _, phase in if phase == .active && store.selectedTab == 2 { store.refreshStatistics() } }
-        }
-    }
-    private var boundary: String {
-        AchievementProgress.dayKey(store.clock(), calendar: .current, startHour: store.settings.dayStartHour) + TimeZone.current.identifier
-    }
-    private var filters: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("記録の対象", systemImage: "line.3.horizontal.decrease").font(.subheadline.weight(.semibold))
-                Spacer()
-                if store.statisticsScope.deckID != nil || !store.statisticsScope.tagIDs.isEmpty {
-                    Button { store.statisticsScope = LearningScope() } label: {
-                        Text("解除").padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                            .contentShape(Capsule())
+            .navigationDestination(for: StatisticsDestination.self) { destination in
+                switch destination {
+                case .details: StatisticsDetailsView(store: store)
+                case .achievements: AchievementHistoryView(store: store)
+                case .typedAnswers: TypedAnswerHistoryView(store: store)
+                case .day(let date):
+                    StatisticsBreakdown(store: store, title: "日ごとの記録") { stats in
+                        StudyCalendarSection(store: store, stats: stats, selected: date)
+                    }
+                case .garden:
+                    StatisticsBreakdown(store: store, title: "記憶の庭") { stats in
+                        MemoryGrowthSection(store: store, groups: stats.growth)
+                        MemoryInsightsSection(store: store, stats: stats)
+                    }
+                case .forecast:
+                    StatisticsBreakdown(store: store, title: "復習予定") { stats in
+                        DashboardForecastSection(store: store, stats: stats)
                     }
                 }
             }
-            DeckSelectionField("デッキ", decks: store.decks, selection: $store.statisticsScope.deckID, nilTitle: "すべてのデッキ", includesDescendants: true)
-                .accessibilityIdentifier("dashboardDeck")
-            NavigationLink { ContextualTagScopeSheet(store: store, scope: $store.statisticsScope) } label: {
-                HStack {
-                    Text("タグ")
-                    Spacer()
-                    Text(store.tags.filter { store.statisticsScope.tagIDs.contains($0.id) }.map(\.name).joined(separator: "、").nilIfEmpty ?? "すべて")
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.caption)
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }.accessibilityIdentifier("dashboardTags")
-            Picker("過去の実績の期間", selection: $historyDays) {
-                Text("7日").tag(7); Text("30日").tag(30); Text("90日").tag(90); Text("全期間").tag(0)
-            }.pickerStyle(.segmented).accessibilityIdentifier("dashboardPeriod")
-            Text("期間は学習実績だけに適用。デッキは子孫を含み、タグはすべてを含む条件です。ホームの学習対象は変わりません。")
-                .font(.caption).foregroundStyle(.secondary)
-        }.buttonStyle(.plain)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("更新", systemImage: "arrow.clockwise") { store.refreshStatistics() }
+                        .disabled(store.statisticsLoading)
+                }
+                ToolbarItem(placement: .topBarTrailing) { StatisticsScopeButton(store: store) }
+            }
+        }
+        // MainTabs refreshes on tab changes. Keep the boundary watcher alive in
+        // the drill-downs too, without reloading the report on every back tap.
+        .task(id: store.selectedTab) {
+            guard store.selectedTab == 2 else { return }
+            if store.statistics == nil && !store.statisticsLoading { store.refreshStatistics() }
+            var key = boundary
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
+                if key != boundary { key = boundary; store.refreshStatistics() }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && store.selectedTab == 2 { store.refreshStatistics() }
+        }
+    }
+
+    private var boundary: String {
+        AchievementProgress.dayKey(store.clock(), calendar: .current, startHour: store.settings.dayStartHour) + TimeZone.current.identifier
     }
 }
 
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
+private struct StatisticsContent<Content: View>: View {
+    let store: StudyStore
+    @ViewBuilder let content: (StudyStatistics) -> Content
+
+    var body: some View {
+        if store.statisticsLoading {
+            ProgressView("記録を集計しています…").frame(maxWidth: .infinity, minHeight: 160)
+        } else if let error = store.statisticsError {
+            ContentUnavailableView("記録を集計できません", systemImage: "exclamationmark.triangle", description: Text(error))
+            Button("再試行") { store.refreshStatistics() }
+        } else if let stats = store.statistics {
+            content(stats)
+        }
+    }
+}
+
+private struct StatisticsBreakdown<Content: View>: View {
+    let store: StudyStore
+    let title: String
+    @ViewBuilder let content: (StudyStatistics) -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(store.statisticsScopeDescription).font(.footnote).foregroundStyle(.secondary)
+                StatisticsContent(store: store, content: content)
+            }
+            .padding(16)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension StudyStore {
+    fileprivate func statisticsTagNames(in scope: LearningScope) -> [String] {
+        scope.tagIDs.map { id in tags.first { $0.id == id }?.name ?? "削除済みタグ" }
+    }
+
+    var statisticsScopeDescription: String {
+        let deck = statisticsScope.deckID.map { id in
+            decks.first { $0.id == id }.map { $0.name + "（子デッキを含む）" } ?? "削除済みデッキ"
+        } ?? "全デッキ"
+        guard !statisticsScope.tagIDs.isEmpty else { return deck }
+        let names = statisticsTagNames(in: statisticsScope)
+        return deck + " · " + names.joined(separator: "、") + "（すべてを含む）"
+    }
+}
+
+struct StatisticsScopeButton: View {
+    let store: StudyStore
+    @State private var showing = false
+
+    private var title: String {
+        let scope = store.statisticsScope
+        let deck = scope.deckID.map { id in store.decks.first { $0.id == id }?.shortName ?? "削除済みデッキ" }
+        if scope.tagIDs.isEmpty { return deck ?? "全デッキ" }
+        let missingTag = scope.tagIDs.contains { id in !store.tags.contains { $0.id == id } }
+        let tags = missingTag ? "削除済みタグあり" : "タグ\(scope.tagIDs.count)件"
+        return deck.map { $0 + " · " + tags } ?? tags
+    }
+
+    var body: some View {
+        Button { showing = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "line.3.horizontal.decrease")
+                Text(title).font(.subheadline).lineLimit(1).truncationMode(.middle).frame(maxWidth: 120)
+            }.fixedSize(horizontal: true, vertical: false)
+        }
+        .accessibilityLabel("記録の対象、" + store.statisticsScopeDescription)
+        .accessibilityIdentifier("dashboardScope")
+        .sheet(isPresented: $showing) { StatisticsScopeSheet(store: store) }
+    }
+}
+
+private struct StatisticsScopeSheet: View {
+    let store: StudyStore
+    @State private var draft: LearningScope
+    @Environment(\.dismiss) private var dismiss
+
+    init(store: StudyStore) {
+        self.store = store
+        _draft = State(initialValue: store.statisticsScope)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DeckSelectionField("デッキ", decks: store.decks, selection: $draft.deckID, nilTitle: "全デッキ", includesDescendants: true)
+                        .accessibilityIdentifier("dashboardDeck")
+                    NavigationLink {
+                        ContextualTagScopeSheet(store: store, scope: $draft)
+                    } label: {
+                        let names = store.statisticsTagNames(in: draft)
+                        LabeledContent("タグ", value: names.isEmpty ? "すべて" : names.joined(separator: "、"))
+                    }.accessibilityIdentifier("dashboardTags")
+                    if draft != LearningScope() {
+                        Button("絞り込みを解除") { draft = LearningScope() }
+                    }
+                } footer: {
+                    Text("子デッキも含め、選択したタグをすべて持つカードが対象です。ホームの学習範囲は変わりません。")
+                }
+            }
+            .navigationTitle("記録の対象")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("適用") {
+                        if draft != store.statisticsScope { store.updateStatisticsScope(draft) }
+                        dismiss()
+                    }.accessibilityIdentifier("applyDashboardScope")
+                }
+            }
+        }
+    }
+}
+
+private var dashboardChevron: some View {
+    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+}
+
+private extension View {
+    func dashboardPanel(vertical: CGFloat = 16) -> some View {
+        self.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, vertical)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+            .contentShape(RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+extension StatisticsBucket {
+    var answerTime: String {
+        if durationMs > 0 && durationMs < 1_000 { return "1秒未満" }
+        let seconds = durationMs / 1_000
+        if seconds < 60 { return "\(seconds)秒" }
+        if seconds < 3_600 { return seconds % 60 == 0 ? "\(seconds / 60)分" : "\(seconds / 60)分\(seconds % 60)秒" }
+        return "\(seconds / 3_600)時間\(seconds / 60 % 60)分"
+    }
+}
+
+private struct TodaySection: View {
+    let store: StudyStore
+    let stats: StudyStatistics
+
+    var body: some View {
+        if let today = stats.days.first {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("今日の記録").font(.headline)
+                    Spacer()
+                    Text("回答\(today.answers)回").font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("todayAnswerCount")
+                }
+                NavigationLink(value: StatisticsDestination.day(nil)) {
+                    HStack(spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(today.cards.formatted()).font(.system(size: 44, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color.accentColor)
+                            Text("枚").font(.headline)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text("回答時間").font(.caption).foregroundStyle(.secondary)
+                            Text(today.answerTime).font(.headline).monospacedDigit()
+                        }
+                        dashboardChevron
+                    }.frame(maxWidth: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dashboardSummary")
+                if store.statisticsScope == LearningScope(), let progress = stats.achievements?.progress {
+                    HStack {
+                        Label("\(progress.currentStreak)日連続", systemImage: "flame.fill")
+                        Spacer()
+                        if let goal = store.settings.dailyGoal, goal > 0 {
+                            Text(progress.uniqueCardsToday >= goal ? "目標達成 · \(goal)枚" : "目標まであと\(goal - progress.uniqueCardsToday)枚")
+                        } else {
+                            Text("学習目標はオフ").foregroundStyle(.secondary)
+                        }
+                    }.font(.subheadline.weight(.medium))
+                    if let goal = store.settings.dailyGoal, goal > 0 {
+                        ProgressView(value: Double(min(goal, progress.uniqueCardsToday)), total: Double(goal))
+                            .accessibilityLabel("今日の目標")
+                            .accessibilityValue("\(goal)枚のうち\(progress.uniqueCardsToday)枚")
+                    }
+                } else if store.statisticsScope != LearningScope() {
+                    Text(store.statisticsScopeDescription).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .dashboardPanel()
+        }
+    }
+}
+
+private struct RecentStudyWeek: View {
+    let stats: StudyStatistics
+    private var days: [StatisticsBucket] { Array(stats.days.prefix(7).reversed()) }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("直近7日間の学習枚数").font(.headline)
+                Spacer()
+                NavigationLink(value: StatisticsDestination.details) {
+                    HStack(spacing: 4) {
+                        Text("詳細").font(.subheadline)
+                        Image(systemName: "chevron.right").font(.caption)
+                    }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.accessibilityIdentifier("openStatisticsDetails")
+            }
+            if stats.dashboardPeriods[0]?.answers == 0 {
+                Text("学習すると、日ごとの枚数がここに表示されます。")
+                    .font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                let peak = max(1, days.map(\.cards).max() ?? 0)
+                HStack(alignment: .bottom, spacing: 0) {
+                    ForEach(days) { day in
+                        let today = day.date == stats.days.first?.date
+                        NavigationLink(value: StatisticsDestination.day(day.date)) {
+                            VStack(spacing: 5) {
+                                Text(day.cards.formatted()).font(.caption.weight(.semibold)).monospacedDigit()
+                                    .lineLimit(1).minimumScaleFactor(0.75)
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(Color.accentColor.opacity(today ? 1 : 0.5))
+                                    .frame(width: 18, height: 56 * CGFloat(day.cards) / CGFloat(peak))
+                                    .frame(height: 56, alignment: .bottom)
+                                Text(today ? "今日" : day.date.formatted(.dateTime.weekday(.abbreviated)))
+                                    .font(.caption).foregroundStyle(today ? Color.accentColor : .secondary)
+                            }
+                            .frame(maxWidth: .infinity).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(day.date.formatted(.dateTime.month().day()) + "、\(day.cards)枚")
+                        .accessibilityIdentifier("studyDay-\(Calendar.current.component(.day, from: day.date))")
+                    }
+                }
+            }
+        }
+        .dashboardPanel(vertical: 12)
+    }
+}
+
+private struct GardenPreview: View {
+    let store: StudyStore
+    let groups: [MemoryGrowthGroup]
+
+    var body: some View {
+        NavigationLink(value: StatisticsDestination.garden) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("記憶の庭").font(.headline)
+                    Spacer()
+                    Text("長期定着（推定）\(groups.first { $0.stage == .flower }?.cards.count ?? 0)枚")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    dashboardChevron
+                }
+                MemoryGardenPlot(store: store, groups: groups, height: 110)
+            }.dashboardPanel()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dashboardGarden")
+    }
 }
 
 struct DashboardCard<Content: View>: View {
@@ -111,61 +394,7 @@ struct DashboardCard<Content: View>: View {
             }
             content
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
-    }
-}
-
-struct LearningSummarySection: View {
-    let store: StudyStore
-    let stats: StudyStatistics
-    let days: Int
-    var body: some View {
-        DashboardCard(title: "積み重ねた学習", subtitle: days == 0 ? "全期間の実績 · 選択中の対象" : "過去\(days)日間の実績 · 選択中の対象") {
-            if let total = stats.dashboardPeriods[days] {
-                NavigationLink { StatisticsDetailsView(store: store) } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(total.cards.formatted()).font(.system(size: 48, weight: .bold, design: .rounded)).foregroundStyle(Color.accentColor)
-                            Text("枚を学習").font(.headline)
-                        }
-                        HStack(spacing: 20) {
-                            Label("\(total.durationMs / 60_000)分", systemImage: "clock")
-                            Text("\(total.answers)回答")
-                        }.font(.subheadline).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(.plain).accessibilityIdentifier("dashboardSummary")
-                Text("同じカードへの再回答は、学習枚数に重ねて数えません。時間は保存された回答時間の合計です。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if total.answers == 0 { Text("この期間の学習はこれから。自分のペースで積み重ねましょう。").font(.subheadline) }
-            }
-            Divider()
-            if let progress = stats.achievements?.progress {
-                NavigationLink { AchievementHistoryView(store: store) } label: {
-                    HStack {
-                        Label("\(progress.currentStreak)日連続", systemImage: "flame.fill").font(.headline).foregroundStyle(.orange)
-                        Spacer()
-                        Text("全デッキ共通").font(.caption).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.caption)
-                    }
-                }.buttonStyle(.plain)
-                if let goal = store.settings.dailyGoal, goal > 0 {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("今日の目標").font(.subheadline)
-                            Spacer()
-                            Text("\(progress.uniqueCardsToday) / \(goal)枚").font(.subheadline.weight(.semibold)).monospacedDigit()
-                        }
-                        ProgressView(value: Double(min(goal, progress.uniqueCardsToday)), total: Double(goal)).tint(.green)
-                            .accessibilityLabel("今日の目標、全デッキ共通")
-                            .accessibilityValue("\(goal)枚のうち\(progress.uniqueCardsToday)枚")
-                    }
-                } else { Text("今日 \(progress.uniqueCardsToday)枚 · 日次目標はオフ").font(.subheadline) }
-                Text("連続日数と今日の目標は、期間・デッキ・タグの絞り込みに関係しません。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
+        .dashboardPanel()
     }
 }
 
@@ -173,20 +402,59 @@ struct StudyCalendarSection: View {
     let store: StudyStore
     let stats: StudyStatistics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var month: Date?
     @State private var selected: Date?
     private var calendar: Calendar { .current }
-    private var today: Date { StudyDay(startHour: store.settings.dayStartHour).interval(containing: store.clock()).start }
-    private var monthStart: Date { calendar.dateInterval(of: .month, for: month ?? today)!.start }
+    private var today: Date { stats.days.first?.date ?? store.clock() }
     private var selectedDate: Date { selected ?? today }
-    private var bucket: StatisticsBucket? { stats.calendarDays.first { calendar.isDate($0.key, inSameDayAs: selectedDate) }?.value }
+    private var monthStart: Date { calendar.dateInterval(of: .month, for: selectedDate)!.start }
+
+    init(store: StudyStore, stats: StudyStatistics, selected: Date?) {
+        self.store = store
+        self.stats = stats
+        _selected = State(initialValue: selected)
+    }
+
+    private func bucket(for date: Date) -> StatisticsBucket? {
+        // calendarDays is keyed by the configured study-day boundary, not midnight.
+        guard let key = calendar.date(bySettingHour: store.settings.dayStartHour, minute: 0, second: 0, of: date) else { return nil }
+        return stats.calendarDays[key]
+    }
+
     private var dates: [Date] {
         let count = calendar.range(of: .day, in: .month, for: monthStart)!.count
         return (0..<count).map { calendar.date(byAdding: .day, value: $0, to: monthStart)! }
     }
     private var leading: Int { (calendar.component(.weekday, from: monthStart) - calendar.firstWeekday + 7) % 7 }
     var body: some View {
-        DashboardCard(title: "学習のカレンダー", subtitle: "日ごとの実績 · 選択中の対象 · 上の期間に依存しません") {
+        let bucket = bucket(for: selectedDate)
+        DashboardCard(title: selectedDate.formatted(.dateTime.year().month().day()) + "の記録",
+                      subtitle: "学習日は\(store.settings.dayStartHour)時に切り替わります。") {
+            VStack(alignment: .leading, spacing: 10) {
+                if let bucket {
+                    HStack {
+                        Text("\(bucket.cards)枚").font(.title2.bold())
+                        Spacer()
+                        Text("回答\(bucket.answers)回 · \(bucket.answerTime)").font(.subheadline)
+                    }
+                    Text("新規の回答 \(bucket.newAnswers)回 · 復習の回答 \(bucket.reviewAnswers)回").font(.subheadline)
+                    HStack {
+                        ForEach(ReviewGrade.allCases, id: \.self) { grade in
+                            VStack(spacing: 4) {
+                                Text(String(describing: grade).capitalized).font(.caption).foregroundStyle(.secondary)
+                                Text("\(bucket.ratings[grade, default: 0])回").font(.subheadline.weight(.semibold))
+                            }.frame(maxWidth: .infinity)
+                        }
+                    }
+                    Text("同じカードに複数回答しても、学習枚数は1枚です。時間は回答時間の合計です。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("この日に学習した記録はありません。").foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("calendarDetails")
+        }
+        DashboardCard(title: "月間カレンダー", subtitle: "日付を選ぶと上の内訳が切り替わります。") {
             HStack {
                 Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44)
                     .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
@@ -199,41 +467,22 @@ struct StudyCalendarSection: View {
                     .contentShape(RoundedRectangle(cornerRadius: 10)) }
                     .accessibilityLabel("次の月").disabled(calendar.isDate(monthStart, equalTo: today, toGranularity: .month))
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 4) {
                 ForEach(0..<7, id: \.self) { index in
                     Text(calendar.veryShortWeekdaySymbols[(index + calendar.firstWeekday - 1) % 7]).font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(0..<leading, id: \.self) { _ in Color.clear.frame(height: 44) }
+                // Keep placeholder IDs distinct from the weekday labels above.
+                ForEach((-leading)..<0, id: \.self) { _ in Color.clear.frame(height: 44) }
                 ForEach(dates, id: \.self) { date in
                     dayCell(date)
                 }
             }
             Text("薄い → 濃い：回答数 0 / 1–9 / 10–29 / 30以上")
                 .font(.caption2).foregroundStyle(.secondary)
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Text(selectedDate.formatted(.dateTime.month().day()) + "の実績").font(.headline)
-                HStack {
-                    Text("\(bucket?.cards ?? 0)枚").font(.title2.bold())
-                    Spacer()
-                    Text("\(bucket?.answers ?? 0)回答 · \((bucket?.durationMs ?? 0) / 60_000)分").font(.subheadline)
-                }
-                HStack {
-                    ForEach(ReviewGrade.allCases, id: \.self) { grade in
-                        VStack(spacing: 4) {
-                            Text(String(describing: grade).capitalized).font(.caption).foregroundStyle(.secondary)
-                            Text("\(bucket?.ratings[grade, default: 0] ?? 0)").font(.subheadline.weight(.semibold))
-                        }.frame(maxWidth: .infinity)
-                    }
-                }
-                if (bucket?.answers ?? 0) == 0 { Text("学習の記録はありません。").font(.subheadline).foregroundStyle(.secondary) }
-            }.accessibilityIdentifier("calendarDetails").accessibilityElement(children: .combine)
-            Text("学習日は\(store.settings.dayStartHour):00に切り替わります。時間は回答時間の合計です。")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
     private func dayCell(_ date: Date) -> some View {
-        let entry = stats.calendarDays.first { calendar.isDate($0.key, inSameDayAs: date) }?.value
+        let entry = bucket(for: date)
         let answers = entry?.answers ?? 0
         let chosen = calendar.isDate(date, inSameDayAs: selectedDate)
         return Button {
@@ -252,8 +501,7 @@ struct StudyCalendarSection: View {
             .accessibilityIdentifier("calendarDay-\(calendar.component(.day, from: date))")
     }
     private func move(_ offset: Int) {
-        month = calendar.date(byAdding: .month, value: offset, to: monthStart)!
-        selected = month
+        selected = calendar.date(byAdding: .month, value: offset, to: monthStart)
         store.haptics.play(.swipeReady, mode: store.settings.hapticsMode)
     }
 }
@@ -300,13 +548,14 @@ struct DashboardForecastSection: View {
                     }
                 }
             }.scrollIndicators(.hidden)
-            Text("期限超過 \(stats.overdueCount)枚は今日に含みます。停止・休止は除外。将来の回答による追加復習は含まず、学習すると予定は変わります。")
+            Text("期限超過は今日に含めます。当日非表示のカードは再表示できる日以降に数え、停止・休止は除きます。将来の回答による追加復習は含みません。")
                 .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            Text("条件付きの予測は全デッキから始まります。記録のデッキ・タグ条件は引き継ぎません。")
+                .font(.footnote).foregroundStyle(.secondary)
             NavigationLink { ReviewForecastView(store: store) } label: {
                 Label("条件付きの回答見込み・学習計画", systemImage: "arrow.up.right")
             }.accessibilityIdentifier("openReviewForecast")
-            Text("詳細画面は独立したデッキ条件です。タグ条件は適用されません。")
-                .font(.caption2).foregroundStyle(.secondary)
         }
         .onChange(of: days) { _, _ in selection = nil }
         .onChange(of: selection) { _, _ in store.haptics.play(.swipeReady, mode: store.settings.hapticsMode) }
@@ -339,40 +588,25 @@ struct MemoryInsightsSection: View {
     }
 }
 
-
-struct StudyInsightsSection: View {
+struct StudyInsightLink: View {
     let store: StudyStore
-    let insights: [StudyInsight]
-    private var scope: String {
-        let deck = store.statisticsScope.deckID.flatMap { id in store.decks.first { $0.id == id }?.name } ?? "すべてのデッキ"
-        let tags = store.tags.filter { store.statisticsScope.tagIDs.contains($0.id) }.map(\.name)
-        return deck + "（子孫を含む） · " + (tags.isEmpty ? "すべてのタグ" : tags.joined(separator: "、") + "（すべてを含む）")
-    }
+    let insight: StudyInsight
+    var inList = false
+
     var body: some View {
-        if !insights.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("記録からの気づき").font(.headline)
-                ForEach(insights) { insight in
-                    NavigationLink {
-                        StudyInsightEvidenceView(store: store, insight: insight, scope: insight.global ? "全デッキ共通・タグ絞り込みなし" : scope)
-                    } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: insight.icon).foregroundStyle(Color.accentColor).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(insight.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                Text(insight.explanation).font(.subheadline).foregroundStyle(.secondary)
-                                Text(insight.global ? "全デッキ共通" : scope).font(.caption).foregroundStyle(.secondary)
-                                Text(insight.start.formatted(.dateTime.month().day()) + "〜" + insight.end.formatted(.dateTime.month().day()))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-                        }.padding(16).frame(minHeight: 44)
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                            .contentShape(RoundedRectangle(cornerRadius: 16))
-                    }.buttonStyle(.plain).accessibilityIdentifier("insight-" + insight.id)
-                }
-            }
-        }
+        let scope = insight.global ? "全デッキ共通・タグ絞り込みなし" : store.statisticsScopeDescription
+        NavigationLink {
+            StudyInsightEvidenceView(store: store, insight: insight, scope: scope)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: insight.icon).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(insight.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(insight.explanation).font(.footnote).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if !inList { dashboardChevron }
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("insight-" + insight.id)
     }
 }
 

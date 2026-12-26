@@ -508,6 +508,7 @@ final class StudyUITests: XCTestCase {
         let count = app.staticTexts["todayAnswerCount"]
         XCTAssertTrue(count.waitForExistence(timeout: 10))
         XCTAssertTrue(count.label.contains("1回"))
+        app.buttons["openStatisticsDetails"].tap()
         for period in ["週", "月", "日"] {
             let button = app.segmentedControls.buttons[period]
             scrollTo(button, app: app)
@@ -1032,6 +1033,8 @@ final class StudyUITests: XCTestCase {
         let app = app()
         create(app, question: "Forecast new", answer: "A")
         app.tabBars.buttons["記録"].tap()
+        app.buttons["dashboardForecast"].tap()
+        scrollTo(app.buttons["openReviewForecast"], app: app)
         app.buttons["openReviewForecast"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["forecastScheduled"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any)["forecastAnswers"].exists)
