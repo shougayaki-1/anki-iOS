@@ -15,18 +15,27 @@ enum LibrarySheet: Identifiable {
     }
 }
 
+private struct LibraryCardDestination: Hashable { let id: UUID }
+
 struct LibraryView: View {
     @Bindable var store: StudyStore
     @Binding var shortcutDeck: ShortcutDeckDestination?
     var deckFilter: UUID? = nil
-    @State private var clearedDeckFilter = false
-    private var activeDeckFilter: UUID? { clearedDeckFilter ? nil : deckFilter }
+    private var activeDeckFilter: UUID? { conditions.deckID }
+    private enum Destination: Hashable { case custom, weak, flagged }
+    @State private var destination: Destination?
+    @State private var practice: WeakPracticeSession?
+    @State private var filters = false
+    @State private var conditions = LibrarySearchConditions()
+    @State private var filteredCards: [LibraryCard] = []
+    @State private var evaluatedAt = Date()
+    @State private var explainingCounts = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingPausedDecks = false
     @State private var adding = false
     @State private var ocr = false
     @State private var librarySheet: LibrarySheet?
     @State private var exportRequest: DeckExportRequest?
-    @State private var search = ""
     @State private var editMode = EditMode.inactive
     @State private var selection = Set<UUID>()
     @State private var replacing = false
@@ -50,10 +59,25 @@ struct LibraryView: View {
         self.store = store
         _shortcutDeck = shortcutDeck
         self.deckFilter = deckFilter
+        _conditions = State(initialValue: LibrarySearchConditions(deckID: deckFilter))
         _savedExpansion = AppStorage(wrappedValue: "", "libraryExpandedDeckIDs.\(store.storageLocation.canonicalStore.lastPathComponent)")
     }
 
-    private var hasSearch: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var usesCardResults: Bool {
+        guard conditions.hasFilters else { return false }
+        var onlySidebar = LibrarySearchConditions(text: conditions.text)
+        onlySidebar.deckID = deckFilter
+        return conditions != onlySidebar
+    }
+    private var hasSearch: Bool { usesCardResults || !conditions.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canUseResults: Bool { !loading && libraryFailure == nil && projectionKey == request.key }
+    private var validDeck: Bool { activeDeckFilter == nil || store.decks.contains { $0.id == activeDeckFilter } }
+
+    private func clearSearch() {
+        conditions = LibrarySearchConditions()
+        selection.removeAll()
+        editMode = .inactive
+    }
 
     private var emptyLibrary: some View {
         let isFirstCard = (index?.cardCount ?? 0) == 0 && !hasSearch
@@ -67,48 +91,45 @@ struct LibraryView: View {
                 Button(activeDeckFilter == nil ? "カードを追加" : "このデッキにカードを追加") {
                     selection.removeAll(); editMode = .inactive; adding = true
                 }
-                .buttonStyle(PrimaryActionStyle())
+                .buttonStyle(PrimaryActionStyle()).disabled(!validDeck)
                 .accessibilityIdentifier("emptyLibraryAdd")
                 if isFirstCard {
                     Button("インポート") { selection.removeAll(); editMode = .inactive; librarySheet = .importing(activeDeckFilter) }
-                        .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("emptyLibraryImport")
+                        .buttonStyle(SecondaryActionStyle()).disabled(!validDeck).accessibilityIdentifier("emptyLibraryImport")
                 }
             }
             if hasSearch {
-                Button("検索条件をクリア") { search = ""; selection.removeAll(); editMode = .inactive }
+                Button("検索条件をクリア", action: clearSearch)
                     .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("emptyLibraryClearSearch")
             }
-            if activeDeckFilter != nil {
-                Button("デッキの絞り込みを解除") {
-                    clearedDeckFilter = true; selection.removeAll(); editMode = .inactive
-                }
-                .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("emptyLibraryClearDeck")
+            if activeDeckFilter != nil && !hasSearch {
+                Button("デッキの絞り込みを解除", action: clearSearch)
+                    .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("emptyLibraryClearDeck")
             }
         }
     }
 
     private struct Request: Equatable {
-        let revision: Int
-        let query: String
-        let deck: UUID?
+        let key: ProjectionKey
         let tab: Int
-        let attempt: Int
         let expansion: String
     }
     private struct ProjectionKey: Equatable {
         let revision: Int
-        let query: String
-        let deck: UUID?
+        let conditions: LibrarySearchConditions
+        let perCard: Bool
         let attempt: Int
     }
     private var request: Request {
-        Request(revision: store.dataRevision, query: search, deck: activeDeckFilter, tab: store.selectedTab,
-                attempt: loadAttempt, expansion: savedExpansion)
+        let key = ProjectionKey(revision: store.dataRevision, conditions: conditions,
+                                perCard: usesCardResults, attempt: loadAttempt)
+        return Request(key: key, tab: store.selectedTab, expansion: savedExpansion)
     }
 
     // Keep entire top-level subtrees together. Paused children of active roots
     // remain under their parent and use the existing per-deck disclosure.
     private var partitionedRows: (active: [LibraryTreeRow], paused: [LibraryTreeRow]) {
+        guard projectionKey == request.key, libraryFailure == nil, !usesCardResults else { return ([], []) }
         guard !hasSearch, activeDeckFilter == nil else { return (visibleRows, []) }
         var active: [LibraryTreeRow] = [], paused: [LibraryTreeRow] = [], inPausedRoot = false
         for row in visibleRows {
@@ -118,135 +139,225 @@ struct LibraryView: View {
         return (active, paused)
     }
     private func libraryRows(_ rows: [LibraryTreeRow]) -> some View {
-                ForEach(rows) { row in
-                    LibraryTreeRowView(row: row, store: store,
-                        cardRow: row.note.map { LibraryCardRow(card: $0.card, index: index,
-                            flag: cardMarks[$0.card.id]?.flag, groupedCount: $0.cardIDs.count) },
-                        isEditing: editMode.isEditing, hasSearch: hasSearch,
-                        isSelected: row.note.map { $0.cardIDs.isSubset(of: selection) } ?? false,
-                        isPartiallySelected: row.note.map { !selection.isDisjoint(with: $0.cardIDs) } ?? false,
-                        savedExpansion: $savedExpansion, selection: $selection,
-                        librarySheet: $librarySheet, exportRequest: $exportRequest)
-                        .equatable()
-                }
+        ForEach(rows) { row in
+            LibraryTreeRowView(row: row, store: store,
+                cardRow: row.note.map { LibraryCardRow(card: $0.card, index: index,
+                    flag: cardMarks[$0.card.id]?.flag, groupedCount: $0.cardIDs.count) },
+                isEditing: editMode.isEditing, hasSearch: hasSearch,
+                isSelected: row.note.map { $0.cardIDs.isSubset(of: selection) } ?? false,
+                isPartiallySelected: row.note.map { !selection.isDisjoint(with: $0.cardIDs) } ?? false,
+                savedExpansion: $savedExpansion, selection: $selection,
+                librarySheet: $librarySheet, exportRequest: $exportRequest)
+                .equatable()
+        }
     }
     private func selectionBar(rows: (active: [LibraryTreeRow], paused: [LibraryTreeRow])) -> some View {
         let visible = rows.active.reduce(0) { $0 + ($1.note?.cardIDs.count ?? 0) }
             + (showingPausedDecks ? rows.paused.reduce(0) { $0 + ($1.note?.cardIDs.count ?? 0) } : 0)
-        let hidden = results.cardCount - visible
+        let hidden = usesCardResults ? 0 : results.cardCount - visible
         return VStack(spacing: 4) {
-            if !loading && libraryFailure == nil && hidden > 0 {
+            if canUseResults && hidden > 0 {
                 Text("全選択には折り畳み内の\(hidden)枚も含まれます。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             HStack {
-                Button("検索して置換") { replacing = true }.disabled(loading || libraryFailure != nil)
+                Button("検索して置換") { replacing = true }.disabled(!canUseResults)
                 Menu("選択", systemImage: "checkmark.circle") {
                     Button(hasSearch || activeDeckFilter != nil
                            ? "検索結果をすべて選択（\(results.cardCount)枚）" : "全\(results.cardCount)枚を選択") {
                         selection = results.cardIDs
-                    }.disabled(loading || libraryFailure != nil).accessibilityIdentifier("selectAllLibraryCards")
+                    }.disabled(!canUseResults).accessibilityIdentifier("selectAllLibraryCards")
                     Button("選択を解除") { selection.removeAll() }.disabled(selection.isEmpty)
                 }
                 Spacer()
                 Button("一括操作") { bulkCommitted = false; bulkEditing = true }
                     .buttonStyle(.borderedProminent).tint(Color("PrimaryAction")).foregroundStyle(Color.white)
-                    .disabled(selection.isEmpty || loading || libraryFailure != nil).accessibilityIdentifier("openBulkManagement")
+                    .disabled(selection.isEmpty || !canUseResults).accessibilityIdentifier("openBulkManagement")
             }.frame(minHeight: 44)
         }.padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
+    }
+
+    private func load(_ wanted: Request) async {
+        guard wanted.tab == 1, wanted == request else { return }
+        let key = wanted.key, revision = key.revision
+        loading = true
+        libraryFailure = nil
+        defer { if !Task.isCancelled, wanted == request { loading = false } }
+        do {
+            let query = key.conditions.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !query.isEmpty && projectionKey?.conditions.text != key.conditions.text {
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            try Task.checkCancellation()
+            let found: LibraryResults, loaded: LibraryIndex
+            var projection: LibraryTreeProjection?
+            var rows: [LibraryTreeRow] = [], cards: [LibraryCard] = []
+            let now = store.clock()
+            if key.perCard {
+                (found, cards, loaded) = try await store.libraryReader.filteredCards(
+                    key.conditions, revision: revision, now: now, calendar: store.repository.calendar,
+                    dayStartHour: store.settings.dayStartHour)
+            } else {
+                let current: LibraryTreeProjection
+                if projectionKey == key, let tree {
+                    found = results
+                    current = tree
+                } else {
+                    let allowed = try key.conditions.deckID.map { try store.repository.descendants(of: $0) }
+                    let decks = store.decks.filter { allowed?.contains($0.id) ?? true }
+                    (found, current) = try await store.libraryReader.projection(
+                        decks: decks, query: query, revision: revision, deckIDs: allowed)
+                }
+                projection = current
+                let expanded = LibraryTreeProjection.expandedIDs(wanted.expansion)
+                rows = try await store.libraryReader.rows(projection: current, expanded: expanded)
+                let requested = query.isEmpty ? Set(rows.filter(\.expanded).compactMap { $0.deck?.id })
+                                              : Set(found.cardsByDeck.keys)
+                loaded = try await store.libraryReader.contents(revision: revision, deckIDs: requested)
+            }
+            try Task.checkCancellation()
+            guard wanted == request else { return }
+            let preparation = PerformanceProbe.begin("Library.preparePublish")
+            let marks: [UUID: CardMark]
+            let validSelection: Set<UUID>
+            do {
+                defer { PerformanceProbe.end(preparation) }
+                marks = Dictionary(uniqueKeysWithValues: (try store.repository.options().cardMarks ?? []).map { ($0.cardID, $0) })
+                validSelection = selection.isEmpty ? [] : selection.intersection(found.cardIDs)
+            }
+            let publish = PerformanceProbe.begin("Library.publish")
+            defer { PerformanceProbe.end(publish) }
+            let animate = projectionKey == key && shownExpansion != wanted.expansion
+            cardMarks = marks
+            index = loaded; results = found; tree = projection; projectionKey = key
+            filteredCards = cards; evaluatedAt = now
+            withAnimation(animate && !reduceMotion ? .easeInOut(duration: 0.18) : nil) { visibleRows = rows }
+            shownExpansion = wanted.expansion
+            if !hasSearch {
+                let expanded = LibraryTreeProjection.expandedIDs(wanted.expansion)
+                let valid = expanded.intersection(Set(store.decks.map(\.id)))
+                if valid != expanded { savedExpansion = LibraryTreeProjection.saveExpanded(valid) }
+            }
+            selection = validSelection
+        } catch is CancellationError { }
+        catch { if !Task.isCancelled, wanted == request { libraryFailure = error.localizedDescription } }
+    }
+
+    private var searchHeader: some View {
+        Section {
+            HStack {
+                Text("\(index?.noteCount ?? 0)ノート / \(index?.cardCount ?? 0)枚")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("libraryTotalCounts")
+                Spacer(minLength: 4)
+                Button("絞り込み", systemImage: conditions.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") {
+                    filters = true
+                }.buttonStyle(.borderless).accessibilityIdentifier("libraryFilters")
+            }
+            if conditions.hasFilters {
+                LibraryFilterChips(store: store, conditions: $conditions, clearAll: clearSearch)
+            }
+            if hasSearch && canUseResults {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("検索結果 \(results.noteCount)ノート / \(results.cardCount)枚")
+                        .accessibilityIdentifier("libraryFilteredCounts")
+                    Text(usesCardResults ? "カード1枚ずつ表示" : "同じ問題のカードは1行にまとめて表示")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if conditions.usesCurrentTime {
+                    HStack {
+                        Text("評価時刻 " + evaluatedAt.formatted(date: .omitted, time: .shortened))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("現在時刻で再評価") { loadAttempt += 1 }.font(.subheadline).buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var cardRows: some View {
+        ForEach(filteredCards) { card in
+            let row = LibraryCardRow(card: card, index: index, flag: cardMarks[card.id]?.flag)
+            if editMode.isEditing {
+                Button {
+                    if !selection.insert(card.id).inserted { selection.remove(card.id) }
+                } label: {
+                    HStack {
+                        Image(systemName: selection.contains(card.id) ? "checkmark.circle.fill" : "circle")
+                        row.equatable()
+                    }.foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityValue(selection.contains(card.id) ? "選択中" : "未選択")
+            } else {
+                NavigationLink(value: LibraryCardDestination(id: card.id)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        row.equatable()
+                        Text(index?.notes[card.noteID]?.deckName ?? "").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.modifier(LibraryQuickEdit(store: store, cardID: card.id, count: row.content.siblingCount) {
+                    librarySheet = .editNote($0)
+                })
+            }
+        }
+    }
+
+    private func startPractice() {
+        guard canUseResults else { return }
+        do {
+            let now = store.clock()
+            let paused = Set(store.decks.lazy.filter(\.isEffectivelyStudyPaused).map(\.id))
+            let ids = Set(results.cardsByDeck.values.joined().compactMap { card -> UUID? in
+                guard !card.isSuspended, !paused.contains(card.deckID),
+                      (cardMarks[card.id]?.hiddenUntil ?? .distantPast) <= now else { return nil }
+                return card.id
+            })
+            guard !ids.isEmpty else { throw StudyError.noAvailableCards }
+            practice = WeakPracticeSession(cards: try store.repository.noteItems(cardIDs: ids))
+        } catch { store.failure = error.localizedDescription }
+    }
+
+    private var shouldRefresh: Bool {
+        conditions.usesCurrentTime && scenePhase == .active && store.selectedTab == 1 &&
+            !editMode.isEditing && !filters && !replacing && !bulkEditing && practice == nil && librarySheet == nil
     }
 
     var body: some View {
         let interval = PerformanceProbe.begin("Library.listBody")
         defer { PerformanceProbe.end(interval) }
         let rows = partitionedRows
+        let wanted = request
         return NavigationStack {
-            List(selection: $selection) {
-                Section {
-                    NavigationLink("カスタム学習") { CustomStudyView(store: store) }
-                    NavigationLink("詳細検索・保存済み検索") { AdvancedLibrarySearchView(store: store) }
-                    NavigationLink { FlaggedCardsView(store: store) } label: { Label("フラグ付きカード", systemImage: "flag") }
-                }
-                Section("登録数") {
-                    Text("登録全体: \(index?.noteCount ?? 0)ノート / \(index?.cardCount ?? 0)枚")
-                        .accessibilityIdentifier("libraryTotalCounts")
-                    if !search.isEmpty {
-                        Text("表示中: \(results.noteCount)ノート / \(results.cardCount)枚")
-                            .accessibilityIdentifier("libraryFilteredCounts")
-                    }
-                    Text("ノートは問題と解答のまとまり、カードは出題単位です。反転・穴埋め番号・画像マスクにより1ノートから複数枚を作成します。登録枚数は今日のユニーク学習枚数や延べ回答回数とは別です。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                if !editMode.isEditing {
-                    Section {
-                        NavigationLink("苦手カード・重点練習") { WeakCardListView(store: store) }
-                            .accessibilityIdentifier("openWeakCards")
-                    }
-                }
+            List {
+                searchHeader
                 if let libraryFailure {
-                    Section {
-                        Label(libraryFailure, systemImage: "exclamationmark.triangle")
-                        Button("再読み込み") { loadAttempt += 1 }
-                    }
-                }
-                if loading { ProgressView("カードを読み込み中") }
-                if results.cardCount == 0 && !loading && libraryFailure == nil {
-                    emptyLibrary
-                }
-                libraryRows(rows.active)
-                if !rows.paused.isEmpty {
-                    DisclosureGroup("休止中のデッキ", isExpanded: $showingPausedDecks) {
-                        libraryRows(rows.paused)
+                    Label(libraryFailure, systemImage: "exclamationmark.triangle")
+                    Button("再読み込み") { loadAttempt += 1 }
+                } else if projectionKey != wanted.key {
+                    ProgressView(hasSearch ? "検索中" : "カードを読み込み中")
+                } else {
+                    if results.cardCount == 0 { emptyLibrary }
+                    if usesCardResults {
+                        cardRows
+                    } else {
+                        libraryRows(rows.active)
+                        if !rows.paused.isEmpty {
+                            DisclosureGroup("休止中のデッキ", isExpanded: $showingPausedDecks) {
+                                libraryRows(rows.paused)
+                            }
+                        }
                     }
                 }
             }
-            .task(id: request) {
-                guard store.selectedTab == 1 else { return }
-                let wanted = request
-                let revision = wanted.revision, query = wanted.query
-                loading = true
-                defer { if !Task.isCancelled, wanted == request { loading = false } }
-                do {
-                    if !query.isEmpty { try await Task.sleep(for: .milliseconds(150)) }
-                    try Task.checkCancellation()
-                    let allowed = try wanted.deck.map { try store.repository.descendants(of: $0) }
-                    let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let key = ProjectionKey(revision: revision, query: query, deck: wanted.deck, attempt: wanted.attempt)
-                    let found: LibraryResults, projection: LibraryTreeProjection
-                    if projectionKey == key, let tree {
-                        found = results; projection = tree
-                    } else {
-                        let decks = store.decks.filter { allowed?.contains($0.id) ?? true }
-                        (found, projection) = try await store.libraryReader.projection(
-                            decks: decks, query: query, revision: revision, deckIDs: allowed)
-                    }
-                    let expanded = LibraryTreeProjection.expandedIDs(wanted.expansion)
-                    let rows = try await store.libraryReader.rows(projection: projection, expanded: expanded)
-                    let visibleExpanded = Set(rows.filter(\.expanded).compactMap { $0.deck?.id })
-                    let requested = query.isEmpty ? visibleExpanded : Set(found.cardsByDeck.keys)
-                    let loaded = try await store.libraryReader.contents(revision: revision, deckIDs: requested)
-                    try Task.checkCancellation()
-                    guard wanted == request else { return }
-                    let preparation = PerformanceProbe.begin("Library.preparePublish")
-                    let marks: [UUID: CardMark]
-                    let validSelection: Set<UUID>
-                    do {
-                        defer { PerformanceProbe.end(preparation) }
-                        marks = Dictionary(uniqueKeysWithValues: (try store.repository.options().cardMarks ?? []).map { ($0.cardID, $0) })
-                        validSelection = selection.intersection(found.cardIDs)
-                    }
-                    let publish = PerformanceProbe.begin("Library.publish")
-                    defer { PerformanceProbe.end(publish) }
-                    cardMarks = marks
-                    let animate = projectionKey == key && shownExpansion != wanted.expansion
-                    index = loaded; results = found; tree = projection; projectionKey = key; libraryFailure = nil
-                    withAnimation(animate && !reduceMotion ? .easeInOut(duration: 0.18) : nil) { visibleRows = rows }
-                    shownExpansion = wanted.expansion
-                    let valid = expanded.intersection(Set(store.decks.map(\.id)))
-                    if valid != expanded { savedExpansion = LibraryTreeProjection.saveExpanded(valid) }
-                    selection = validSelection
-                } catch is CancellationError { }
-                catch { if !Task.isCancelled, wanted == request { libraryFailure = error.localizedDescription } }
+            .task(id: wanted) { await load(wanted) }
+            .task(id: shouldRefresh) {
+                guard shouldRefresh else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    if shouldRefresh { loadAttempt += 1 }
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active && shouldRefresh { loadAttempt += 1 }
             }
             .onAppear {
                 if store.sessionStudyPaused || store.homeStudyPaused ||
@@ -255,59 +366,54 @@ struct LibraryView: View {
                 }
             }
             .environment(\.editMode, $editMode)
-            .onChange(of: deckFilter) { _, _ in clearedDeckFilter = false; selection.removeAll(); editMode = .inactive }
-            .onChange(of: search) { _, _ in selection.removeAll() }
+            .onChange(of: deckFilter) { _, id in
+                conditions.deckID = id; conditions.descendants = true
+                selection.removeAll(); editMode = .inactive
+            }
+            .onChange(of: conditions) { _, _ in selection.removeAll() }
             .onChange(of: editMode) { _, mode in if !mode.isEditing { selection.removeAll() } }
             .safeAreaInset(edge: .bottom) {
                 if editMode.isEditing {
                     selectionBar(rows: rows)
                 }
             }
-            .searchable(text: $search, prompt: "問題・解答・デッキ・タグを検索")
-            .navigationTitle(editMode.isEditing ? "カードを選択" : (activeDeckFilter.flatMap { id in store.decks.first { $0.id == id }?.shortName } ?? "ライブラリ"))
+            .searchable(text: $conditions.text, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "問題・解答・デッキ・タグを検索")
+            .navigationTitle(editMode.isEditing ? "カードを選択" : "ライブラリ")
             .onDisappear { selection.removeAll(); editMode = .inactive }
             .navigationDestination(item: $shortcutDeck) { destination in
                 ShortcutDeckContentsView(store: store, deckID: destination.id)
             }
-            .toolbar {
-                if editMode.isEditing {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Text("選択: \(selection.count)枚").accessibilityIdentifier("bulkSelectionCount")
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("完了") { selection.removeAll(); editMode = .inactive }
-                            .accessibilityIdentifier("finishLibrarySelection")
-                    }
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu("ライブラリ操作", systemImage: "ellipsis.circle") {
-                            Button("新規デッキを作成", systemImage: "folder.badge.plus") { librarySheet = .create(parent: nil) }
-                                .accessibilityIdentifier("createLibraryDeck")
-                            Button("文字認識", systemImage: "text.viewfinder") { ocr = true }.accessibilityIdentifier("openOCR")
-                            Section {
-                                Button("ファイルを取り込む", systemImage: "square.and.arrow.down") {
-                                    librarySheet = .importing(activeDeckFilter)
-                                }.accessibilityIdentifier("openImport")
-                                Button("デッキを書き出す", systemImage: "square.and.arrow.up") {
-                                    librarySheet = .exporting(activeDeckFilter)
-                                }.disabled(store.decks.isEmpty).accessibilityIdentifier("openDeckExchange")
-                            }
-                            Section {
-                                Button("検索して置換", systemImage: "text.magnifyingglass") { replacing = true }
-                                    .disabled(loading || libraryFailure != nil)
-                                Button("カードを選択", systemImage: "checkmark.circle") {
-                                    selection.removeAll(); editMode = .active
-                                }.disabled(results.cardCount == 0 || loading || libraryFailure != nil).accessibilityIdentifier("selectLibraryCards")
-                            }
-                        }.accessibilityIdentifier("libraryActions")
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("カード追加", systemImage: "plus") { adding = true }.keyboardShortcut("n", modifiers: .command).accessibilityIdentifier("addNote")
-                    }
+            .navigationDestination(for: LibraryCardDestination.self) { route in
+                NoteDetailView(store: store, cardID: route.id)
+            }
+            .navigationDestination(item: $destination) { target in
+                switch target {
+                case .custom: CustomStudyView(store: store)
+                case .weak: WeakCardListView(store: store)
+                case .flagged: FlaggedCardsView(store: store)
                 }
+            }
+            .toolbar { libraryToolbar }
+            .sheet(isPresented: $filters) {
+                LibraryFilterSheet(store: store, initial: conditions) { applied in
+                    selection.removeAll()
+                    conditions = applied
+                    loadAttempt += 1
+                }
+            }
+            .sheet(item: $practice) { session in
+                WeakPracticeView(store: store, initial: session,
+                                 conditions: "検索結果のうち\(session.cards.count)枚・練習のみ", customSearch: true)
+            }
+            .alert("登録枚数の見方", isPresented: $explainingCounts) {
+                Button("閉じる", role: .cancel) {}
+            } message: {
+                Text("ノートは問題と解答のまとまり、カードは出題単位です。反転・穴埋め・画像マスクで1ノートから複数枚を作れます。登録枚数は今日の学習枚数や回答回数とは別です。")
             }
             .sheet(isPresented: $bulkEditing, onDismiss: {
                 if bulkCommitted { selection.removeAll(); editMode = .inactive }
+                if conditions.usesCurrentTime { loadAttempt += 1 }
             }) {
                 BulkManagementView(store: store, selection: $selection, didCommit: { bulkCommitted = true }) { committed in
                     if committed { selection.removeAll(); editMode = .inactive }
@@ -342,6 +448,55 @@ struct LibraryView: View {
             .sheet(isPresented: $ocr) { OCRImportView(store: store) }
         }
         .modifier(DeckExportPresentation(store: store, request: $exportRequest))
+    }
+
+    @ToolbarContentBuilder private var libraryToolbar: some ToolbarContent {
+        if editMode.isEditing {
+            ToolbarItem(placement: .topBarLeading) {
+                Text("選択: \(selection.count)枚").accessibilityIdentifier("bulkSelectionCount")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("完了") { selection.removeAll(); editMode = .inactive }
+                    .accessibilityIdentifier("finishLibrarySelection")
+            }
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                Menu("学習メニュー", systemImage: "books.vertical") {
+                    Button("カスタム学習", systemImage: "rectangle.stack") { destination = .custom }
+                    Button("苦手カード・重点練習", systemImage: "scope") { destination = .weak }
+                        .accessibilityIdentifier("openWeakCards")
+                    Button("フラグ付きカード", systemImage: "flag") { destination = .flagged }
+                    Button(hasSearch ? "検索結果で練習" : "すべてのカードで練習", systemImage: "play") { startPractice() }
+                        .accessibilityIdentifier("libraryPractice").disabled(!canUseResults || results.cardCount == 0)
+                }.accessibilityIdentifier("libraryStudyMenu")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("ライブラリ操作", systemImage: "ellipsis.circle") {
+                    Button("新規デッキを作成", systemImage: "folder.badge.plus") { librarySheet = .create(parent: nil) }
+                        .accessibilityIdentifier("createLibraryDeck")
+                    Button("文字認識", systemImage: "text.viewfinder") { ocr = true }.accessibilityIdentifier("openOCR")
+                    Section {
+                        Button("ファイルを取り込む", systemImage: "square.and.arrow.down") {
+                            librarySheet = .importing(activeDeckFilter)
+                        }.disabled(!validDeck).accessibilityIdentifier("openImport")
+                        Button("デッキを書き出す", systemImage: "square.and.arrow.up") {
+                            librarySheet = .exporting(activeDeckFilter)
+                        }.disabled(store.decks.isEmpty).accessibilityIdentifier("openDeckExchange")
+                    }
+                    Section {
+                        Button("検索して置換", systemImage: "text.magnifyingglass") { replacing = true }
+                            .disabled(!canUseResults)
+                        Button("カードを選択", systemImage: "checkmark.circle") {
+                            selection.removeAll(); editMode = .active
+                        }.disabled(results.cardCount == 0 || !canUseResults).accessibilityIdentifier("selectLibraryCards")
+                    }
+                    Button("登録枚数の見方", systemImage: "info.circle") { explainingCounts = true }
+                }.accessibilityIdentifier("libraryActions")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("カード追加", systemImage: "plus") { adding = true }.disabled(!validDeck).keyboardShortcut("n", modifiers: .command).accessibilityIdentifier("addNote")
+            }
+        }
     }
 }
 
@@ -410,7 +565,7 @@ struct LibraryTreeRowView: View, Equatable {
                     .accessibilityValue(isSelected ? "選択中" : "未選択")
                     .padding(.leading, CGFloat(min(row.depth, 5)) * 12)
                 } else {
-                    NavigationLink { NoteDetailView(store: store, cardID: note.card.id) } label: {
+                    NavigationLink(value: LibraryCardDestination(id: note.card.id)) {
                         cardRow
                     }.padding(.leading, CGFloat(min(row.depth, 5)) * 12)
                     .modifier(LibraryQuickEdit(store: store, cardID: note.card.id,
@@ -1105,221 +1260,235 @@ struct FlaggedCardsView: View {
     }
 }
 
+private func stateTitle(_ state: LibrarySearchState) -> String {
+    state == .suspended ? "停止" : (state == .all ? "すべて" : LearningStatePresentation(state: state.rawValue).title)
+}
 
-struct AdvancedLibrarySearchView: View {
-    @Bindable var store: StudyStore
-    @State private var preferences = LibrarySearchPreferences()
-    @State private var restored = false
-    @State private var index: LibraryIndex?
-    @State private var results = LibraryResults()
-    @State private var evaluatedAt = Date()
-    @State private var loading = false
-    @State private var failure: String?
-    @State private var filters = false
-    @State private var name = ""
-    @State private var editingSaved: UUID?
-    @State private var selection: Set<UUID> = []
-    @State private var editMode = EditMode.inactive
-    @State private var bulk = false
-    @State private var editingNote: NoteItem?
-    @State private var practice: WeakPracticeSession?
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var refresh = 0
-    private struct Request: Equatable {
-        let conditions: LibrarySearchConditions
-        let revision: Int
-        let refresh: Int
-        let restored: Bool
-    }
-    private var cards: [LibraryCard] {
-        results.cardsByDeck.values.flatMap { $0 }.sorted {
-            if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
-            return preferences.current.oldestFirst ? $0.createdAt < $1.createdAt : $0.createdAt > $1.createdAt
-        }
-    }
+private struct LibraryFilterChips: View {
+    let store: StudyStore
+    @Binding var conditions: LibrarySearchConditions
+    let clearAll: () -> Void
     var body: some View {
-        List(selection: $selection) {
-            Section {
-                Button("絞り込み条件・保存済み検索", systemImage: "line.3.horizontal.decrease") { filters = true }
-                Text("\(results.noteCount)ノート / \(results.cardCount)枚")
-                Text("ノートは内容のまとまり、カードは出題単位です。") .font(.footnote).foregroundStyle(.secondary)
-                conditionChips
-                Text("評価時刻: " + evaluatedAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("期限・今日・想起確率は評価時刻によって変わります。") .font(.caption).foregroundStyle(.secondary)
-                Button("現在時刻で再評価") { refresh += 1 }
-            }
-            if loading { ProgressView("検索中") }
-            if let failure { Text(failure).foregroundStyle(.red) }
-            if !loading && failure == nil && cards.isEmpty {
-                ContentUnavailableView("検索結果がありません", systemImage: "magnifyingglass",
-                    description: Text("条件を変更してください。削除済みデッキ・タグを指定した条件には一致しません。"))
-            }
-            ForEach(cards) { card in
-                NavigationLink { NoteDetailView(store: store, cardID: card.id) } label: {
-                    LibraryCardRow(card: card, index: index)
-                }.tag(card.id)
-                .modifier(LibraryQuickEdit(store: store, cardID: card.id,
-                                           count: index?.siblingCounts[card.noteID] ?? 1) { editingNote = $0 })
-            }
-        }
-        .sheet(item: $editingNote) { NoteEditorView(store: store, item: $0) }
-        .navigationTitle("詳細検索")
-        .searchable(text: $preferences.current.text, prompt: "問題・解答・デッキ・タグ")
-        .environment(\.editMode, $editMode)
-        .toolbar {
-            Button(editMode.isEditing ? "完了" : "選択") { editMode = editMode.isEditing ? .inactive : .active; selection.removeAll() }
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                if editMode.isEditing {
-                    Button("検索結果をすべて選択（\(results.cardCount)枚）") { selection = results.cardIDs }
-                    Button("一括操作（\(selection.count)枚）") { bulk = true }.disabled(selection.isEmpty)
-                } else {
-                    Button("検索結果でカスタム学習") {
-                        do {
-                            let eligible = Set(try store.repository.queueCards().filter { !$0.suspended }.map(\.id))
-                            practice = WeakPracticeSession(cards: try store.repository.noteItems(cardIDs: results.cardIDs.intersection(eligible)))
-                        } catch { failure = error.localizedDescription }
-                    }
-                }
-            }.disabled(loading || failure != nil || results.cardCount == 0).padding().background(.regularMaterial)
-        }
-        .task {
-            do { preferences = try store.repository.options().librarySearch ?? LibrarySearchPreferences(); restored = true }
-            catch { failure = error.localizedDescription }
-        }
-        .task(id: Request(conditions: preferences.current, revision: store.dataRevision, refresh: refresh, restored: restored)) {
-            guard restored else { return }
-            loading = true
-            defer { if !Task.isCancelled { loading = false } }
-            do {
-                try await Task.sleep(for: .milliseconds(180))
-                let conditions = preferences.current, revision = store.dataRevision, now = store.clock()
-                let found = try await store.libraryReader.advancedSearch(conditions, revision: revision, now: now,
-                    calendar: store.repository.calendar, dayStartHour: store.settings.dayStartHour)
-                let loaded = try await store.libraryReader.contents(revision: revision, deckIDs: Set(found.cardsByDeck.keys))
-                try Task.checkCancellation()
-                guard revision == store.dataRevision else { return }
-                results = found; index = loaded; evaluatedAt = now; failure = nil
-                selection.formIntersection(found.cardIDs)
-                try store.repository.saveLibrarySearch(preferences)
-            } catch is CancellationError {} catch { if !Task.isCancelled { failure = error.localizedDescription } }
-        }
-        .task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                if scenePhase == .active && !bulk { refresh += 1 }
-            }
-        }
-        .onChange(of: preferences.current) { _, _ in selection.removeAll() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active && !bulk { refresh += 1 } }
-        .onDisappear { if restored { persist() } }
-        .sheet(isPresented: $filters) { filterSheet }
-        .sheet(isPresented: $bulk, onDismiss: { refresh += 1 }) {
-            BulkManagementView(store: store, selection: $selection, didCommit: { selection.removeAll() }) { _ in bulk = false }
-        }
-        .sheet(item: $practice) { session in
-            WeakPracticeView(store: store, initial: session, conditions: "詳細検索の結果 \(results.cardCount)枚・練習のみ", customSearch: true)
-        }
-    }
-    private var conditionChips: some View {
-        ScrollView(.horizontal) {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 ForEach(chips, id: \.id) { chip in
-                    Button(chip.title + " ×") { chip.clear() }.buttonStyle(.bordered)
+                    Button { chip.clear() } label: { Label(chip.title, systemImage: "xmark.circle.fill") }
+                        .buttonStyle(.bordered).accessibilityHint("この条件を解除します")
+                        .accessibilityIdentifier("clearFilter-" + chip.id)
                 }
-                Button("すべて解除") { preferences.current = LibrarySearchConditions() }
+                Button("すべて解除", action: clearAll).buttonStyle(.borderless).accessibilityIdentifier("clearLibraryFilters")
             }
         }
     }
     private struct Chip { let id: String; let title: String; let clear: () -> Void }
     private var chips: [Chip] {
-        let c = preferences.current
+        let c = conditions
         var values: [Chip] = []
-        if !c.text.isEmpty { values.append(Chip(id: "text", title: c.text) { preferences.current.text = "" }) }
-        if let id = c.deckID { values.append(Chip(id: "deck", title: store.decks.first { $0.id == id }?.name ?? "削除済みデッキ") { preferences.current.deckID = nil }) }
-        for id in c.tags { values.append(Chip(id: "tag-" + id.uuidString, title: "タグ: " + (store.tags.first { $0.id == id }?.name ?? "削除済み")) { preferences.current.tags.removeAll { $0 == id } }) }
-        if c.state != .all { values.append(Chip(id: "state", title: stateTitle(c.state)) { preferences.current.state = .all }) }
-        if c.dueOnly { values.append(Chip(id: "due", title: "期限到来") { preferences.current.dueOnly = false }) }
-        if c.againToday { values.append(Chip(id: "again", title: "今日Again") { preferences.current.againToday = false }) }
-        if c.reviewedDays > 0 { values.append(Chip(id: "days", title: "直近\(c.reviewedDays)学習日") { preferences.current.reviewedDays = 0 }) }
-        if c.minimumLapses > 0 { values.append(Chip(id: "lapses", title: "忘却\(c.minimumLapses)回以上") { preferences.current.minimumLapses = 0 }) }
-        if c.minimumDifficulty > 0 { values.append(Chip(id: "difficulty", title: "難易度\(Int(c.minimumDifficulty))以上") { preferences.current.minimumDifficulty = 0 }) }
-        if c.maximumRecall < 1 { values.append(Chip(id: "recall", title: "想起確率\(Int(c.maximumRecall * 100))%以下") { preferences.current.maximumRecall = 1 }) }
-        if c.missingFSRS { values.append(Chip(id: "missing", title: "未学習・FSRSデータなし") { preferences.current.missingFSRS = false }) }
-        if let flag = c.flag { values.append(Chip(id: "flag", title: "フラグ: " + flag.title) { preferences.current.flag = nil }) }
+        if let id = c.deckID { values.append(Chip(id: "deck", title: (store.decks.first { $0.id == id }?.name ?? "削除済みデッキ") + (c.descendants ? "" : "（直下）")) { conditions.deckID = nil; conditions.descendants = true }) }
+        for id in c.tags { values.append(Chip(id: "tag-" + id.uuidString, title: "タグ: " + (store.tags.first { $0.id == id }?.name ?? "削除済み")) { conditions.tags.removeAll { $0 == id } }) }
+        if c.state != .all { values.append(Chip(id: "state", title: stateTitle(c.state)) { conditions.state = .all }) }
+        if c.dueOnly { values.append(Chip(id: "due", title: "期限到来") { conditions.dueOnly = false }) }
+        if c.againToday { values.append(Chip(id: "again", title: "今日Again") { conditions.againToday = false }) }
+        if c.reviewedDays > 0 { values.append(Chip(id: "days", title: "直近\(c.reviewedDays)学習日") { conditions.reviewedDays = 0 }) }
+        if c.minimumLapses > 0 { values.append(Chip(id: "lapses", title: "忘却\(c.minimumLapses)回以上") { conditions.minimumLapses = 0 }) }
+        if c.minimumDifficulty > 0 { values.append(Chip(id: "difficulty", title: "難易度\(Int(c.minimumDifficulty))以上") { conditions.minimumDifficulty = 0 }) }
+        if c.maximumRecall < 1 { values.append(Chip(id: "recall", title: "想起確率\(Int(c.maximumRecall * 100))%以下") { conditions.maximumRecall = 1 }) }
+        if c.missingFSRS { values.append(Chip(id: "missing", title: "未学習・FSRSデータなし") { conditions.missingFSRS = false }) }
+        if let flag = c.flag { values.append(Chip(id: "flag", title: "フラグ: " + flag.title) { conditions.flag = nil }) }
+        if c.anyTag && c.tags.count > 1 { values.append(Chip(id: "or", title: "いずれかのタグ") { conditions.anyTag = false }) }
+        if c.oldestFirst { values.append(Chip(id: "sort", title: "古い順") { conditions.oldestFirst = false }) }
         return values
     }
-    private func stateTitle(_ state: LibrarySearchState) -> String {
-        state == .suspended ? "停止" : (state == .all ? "すべて" : LearningStatePresentation(state: state.rawValue).title)
+}
+
+private struct LibraryFilterSheet: View {
+    @Bindable var store: StudyStore
+    @Environment(\.dismiss) private var dismiss
+    let apply: (LibrarySearchConditions) -> Void
+    @State private var draft: LibrarySearchConditions
+    @State private var preferences: LibrarySearchPreferences?
+    @State private var name = ""
+    @State private var editingID: UUID?
+    @State private var removing: SavedLibrarySearch?
+    @State private var failure: String?
+    private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    init(store: StudyStore, initial: LibrarySearchConditions, apply: @escaping (LibrarySearchConditions) -> Void) {
+        self.store = store
+        self.apply = apply
+        _draft = State(initialValue: initial)
     }
-    private var filterSheet: some View {
+
+    var body: some View {
         NavigationStack {
             Form {
-                if let failure { Section { Text(failure).foregroundStyle(.red) } }
-                Section("対象") {
-                    DeckSelectionField("デッキ", decks: store.decks, selection: $preferences.current.deckID, nilTitle: "すべて")
-                    Toggle("子孫デッキを含む", isOn: $preferences.current.descendants)
-                    Toggle("タグのいずれかを含む（OR）", isOn: $preferences.current.anyTag)
-                    Text(preferences.current.anyTag ? "タグはOR、他条件とはANDです。" : "タグはすべて含むAND条件です。") .font(.footnote)
-                    ForEach(store.tags) { tag in
-                        Toggle(tag.name, isOn: Binding(get: { preferences.current.tags.contains(tag.id) }, set: { selected in
-                            preferences.current.tags.removeAll { $0 == tag.id }
-                            if selected { preferences.current.tags.append(tag.id) }
-                        }))
+                if let preferences {
+                    if editingID == nil {
+                        savedSearches(preferences)
                     }
+                    Section {
+                        if editingID != nil {
+                            TextField("検索語", text: $draft.text)
+                        } else if !draft.text.isEmpty {
+                            LabeledContent("検索語", value: draft.text)
+                        }
+                        TextField(editingID == nil ? "保存する場合は検索名を入力" : "検索名", text: $name)
+                            .accessibilityIdentifier("librarySearchName")
+                        if editingID != nil {
+                            Button("新規保存に切り替える") { editingID = nil; name = "" }
+                        }
+                    } header: {
+                        Text(editingID == nil ? "条件の保存" : "保存済み検索を編集")
+                    }
+                } else if failure != nil {
+                    Button("保存済み検索を再読み込み", action: restore)
                 }
+                targets
                 Section("状態・履歴") {
-                    Picker("状態", selection: $preferences.current.state) {
+                    Picker("状態", selection: $draft.state) {
                         ForEach(LibrarySearchState.allCases, id: \.self) { Text(stateTitle($0)).tag($0) }
                     }
-                    Toggle("期限到来（新規・停止中を除く）", isOn: $preferences.current.dueOnly)
-                    Toggle("今日Again", isOn: $preferences.current.againToday)
-                    Stepper("直近\(preferences.current.reviewedDays)学習日に回答（0: 指定なし）", value: $preferences.current.reviewedDays, in: 0...365)
-                    Stepper("忘却\(preferences.current.minimumLapses)回以上", value: $preferences.current.minimumLapses, in: 0...100)
-                    Picker("フラグ", selection: $preferences.current.flag) {
+                    Toggle("期限到来（新規・停止中を除く）", isOn: $draft.dueOnly)
+                    Toggle("今日Again", isOn: $draft.againToday)
+                    Stepper("直近\(draft.reviewedDays)学習日に回答（0: 指定なし）", value: $draft.reviewedDays, in: 0...365)
+                    Stepper("忘却\(draft.minimumLapses)回以上", value: $draft.minimumLapses, in: 0...100)
+                    Picker("フラグ", selection: $draft.flag) {
                         Text("すべて").tag(Optional<CardFlag>.none)
                         ForEach(CardFlag.allCases) { Text($0.title).tag(Optional($0)) }
                     }
                 }
                 Section("FSRS") {
-                    Stepper("難易度\(Int(preferences.current.minimumDifficulty))以上（0: 指定なし）", value: $preferences.current.minimumDifficulty, in: 0...10)
-                    Text("想起確率\(Int(preferences.current.maximumRecall * 100))%以下（100: 指定なし）")
-                    Slider(value: $preferences.current.maximumRecall, in: 0...1, step: 0.05)
-                    Toggle("未学習・データなし", isOn: $preferences.current.missingFSRS)
+                    Stepper("難易度\(Int(draft.minimumDifficulty))以上（0: 指定なし）", value: $draft.minimumDifficulty, in: 0...10)
+                    Text("想起確率\(Int(draft.maximumRecall * 100))%以下（100: 指定なし）")
+                    Slider(value: $draft.maximumRecall, in: 0...1, step: 0.05)
+                    Toggle("未学習・データなし", isOn: $draft.missingFSRS)
                     Text("難易度・想起確率の数値条件は未学習とデータなしを除外します。欠損値を0として扱いません。") .font(.footnote)
                 }
-                Section("並び順") { Toggle("古い登録から表示", isOn: $preferences.current.oldestFirst) }
-                Section("条件を保存") {
-                    TextField("検索名", text: $name)
-                    Button(editingSaved == nil ? "新しく保存" : "条件・名称を更新") {
-                        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !title.isEmpty else { return }
-                        if let id = editingSaved, let position = preferences.saved.firstIndex(where: { $0.id == id }) {
-                            preferences.saved[position].name = title; preferences.saved[position].conditions = preferences.current
-                        } else { preferences.saved.append(SavedLibrarySearch(name: title, conditions: preferences.current)) }
-                        persist(); name = ""; editingSaved = nil
-                    }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if editingSaved != nil { Button("新規保存に切り替える") { editingSaved = nil; name = "" } }
-                    ForEach(preferences.saved) { saved in
-                        HStack {
-                            Button(saved.name) { preferences.current = saved.conditions; filters = false }
-                            Spacer()
-                            Button("編集") { editingSaved = saved.id; name = saved.name; preferences.current = saved.conditions }
-                            Button("削除", role: .destructive) { preferences.saved.removeAll { $0.id == saved.id }; if editingSaved == saved.id { editingSaved = nil; name = "" }; persist() }
-                        }
-                    }
+                Section("並び順") { Toggle("古い登録から表示", isOn: $draft.oldestFirst) }
+            }
+            .navigationTitle("絞り込み")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") { dismiss() }.accessibilityIdentifier("cancelLibraryFilters")
                 }
-            }.navigationTitle("検索条件").toolbar { Button("完了") { filters = false } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(title.isEmpty ? "適用" : editingID == nil ? "保存して適用" : "更新して適用") {
+                        commit(draft, savingName: title)
+                    }.disabled(editingID != nil && title.isEmpty)
+                        .accessibilityIdentifier("applyLibraryFilters")
+                }
+            }
+            .onAppear { if preferences == nil { restore() } }
+            .confirmationDialog("保存済み検索を削除しますか？", isPresented: Binding(
+                get: { removing != nil }, set: { if !$0 { removing = nil } }
+            ), titleVisibility: .visible, presenting: removing) { saved in
+                Button("「\(saved.name)」を削除", role: .destructive) {
+                    guard var changed = preferences else { return }
+                    changed.saved.removeAll { $0.id == saved.id }
+                    _ = persist(changed)
+                }
+                Button("キャンセル", role: .cancel) {}
+            }
+            .alert("検索条件を保存・取得できません", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("閉じる", role: .cancel) {}
+            } message: { Text(failure ?? "") }
         }
     }
-    private func persist() {
-        do { try store.repository.saveLibrarySearch(preferences); failure = nil }
-        catch {
-            failure = "検索条件を保存できません: " + error.localizedDescription
-            if let persisted = try? store.repository.options().librarySearch { preferences = persisted }
-            else { preferences = LibrarySearchPreferences() }
+
+    @ViewBuilder private func savedSearches(_ previous: LibrarySearchPreferences) -> some View {
+        if !previous.saved.isEmpty || (previous.current != LibrarySearchConditions() && previous.current != draft) {
+            Section("保存済み検索") {
+                if previous.current != LibrarySearchConditions(), previous.current != draft {
+                    Button("前回の絞り込みを適用") { commit(previous.current) }
+                }
+                ForEach(previous.saved) { saved in
+                    HStack {
+                        Button(saved.name) { commit(saved.conditions) }
+                            .accessibilityIdentifier("runSavedSearch-" + saved.id.uuidString)
+                        Spacer()
+                        Menu("検索を管理", systemImage: "ellipsis.circle") {
+                            Button("編集", systemImage: "pencil") {
+                                editingID = saved.id
+                                name = saved.name
+                                draft = saved.conditions
+                            }
+                            Button("削除", systemImage: "trash", role: .destructive) { removing = saved }
+                        }.labelStyle(.iconOnly).accessibilityLabel("「\(saved.name)」を管理")
+                    }.buttonStyle(.borderless)
+                }
+            }
         }
+    }
+
+    private var targets: some View {
+        Section("対象") {
+            DeckSelectionField("デッキ", decks: store.decks, selection: $draft.deckID, nilTitle: "すべて",
+                               includesDescendants: draft.descendants)
+                .accessibilityIdentifier("libraryFilterDeck")
+            if draft.deckID != nil {
+                Toggle("子孫デッキを含む", isOn: $draft.descendants)
+            }
+            if !store.tags.isEmpty || !draft.tags.isEmpty {
+                DisclosureGroup("タグ（\(draft.tags.count)件）") {
+                    if draft.tags.count > 1 {
+                        Toggle("いずれかのタグを含む", isOn: $draft.anyTag)
+                        Text(draft.anyTag ? "選んだタグを1つでも含むカードを表示します。" : "選んだタグをすべて含むカードを表示します。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(store.tags) { tag in
+                        Toggle(tag.name, isOn: Binding(get: { draft.tags.contains(tag.id) }, set: { selected in
+                            draft.tags.removeAll { $0 == tag.id }
+                            if selected { draft.tags.append(tag.id) }
+                        }))
+                    }
+                    ForEach(draft.tags.filter { id in !store.tags.contains { $0.id == id } }, id: \.self) { id in
+                        Button("削除済みタグを条件から外す") { draft.tags.removeAll { $0 == id } }
+                    }
+                }
+            }
+        }
+    }
+
+    private func restore() {
+        do { preferences = try store.repository.options().librarySearch ?? LibrarySearchPreferences() }
+        catch { failure = error.localizedDescription }
+    }
+
+    private func persist(_ changed: LibrarySearchPreferences) -> Bool {
+        do {
+            let current = try store.repository.options().librarySearch ?? LibrarySearchPreferences()
+            guard current == preferences else {
+                failure = "保存済み検索が変更されました。絞り込みを開き直してください。"
+                return false
+            }
+            if current != changed { try store.repository.saveLibrarySearch(changed) }
+            preferences = changed
+            return true
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
+    }
+
+    private func commit(_ conditions: LibrarySearchConditions, savingName: String = "") {
+        if var changed = preferences {
+            changed.current = conditions
+            if !savingName.isEmpty {
+                if let editingID {
+                    guard let position = changed.saved.firstIndex(where: { $0.id == editingID }) else { return }
+                    changed.saved[position].name = savingName
+                    changed.saved[position].conditions = conditions
+                } else {
+                    changed.saved.append(SavedLibrarySearch(name: savingName, conditions: conditions))
+                }
+            }
+            guard persist(changed) else { return }
+        }
+        apply(conditions)
+        dismiss()
     }
 }

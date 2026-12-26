@@ -1516,6 +1516,15 @@ extension LibraryRepositoryTests {
         XCTAssertEqual(baseline.cardCount, 3000)
         var condition = LibrarySearchConditions()
         condition.text = "Search"; condition.deckID = root; condition.tags = [tag.id]
+        XCTAssertTrue(condition.hasFilters)
+        XCTAssertFalse(condition.requiresSchedule)
+        let (textAndFilters, cards, _) = try await reader.filteredCards(condition, revision: 1, now: now, calendar: .current, dayStartHour: 4)
+        XCTAssertEqual(textAndFilters.cardIDs, [selected.id])
+        XCTAssertEqual(cards.map(\.id), [selected.id])
+        let removed = LibrarySearchConditions(deckID: UUID())
+        let (empty, _, _) = try await reader.filteredCards(removed, revision: 1, now: now, calendar: .current, dayStartHour: 4)
+        XCTAssertEqual(empty.cardCount, 0)
+        XCTAssertFalse(LibrarySearchConditions(state: .suspended).requiresSchedule)
         condition.againToday = true; condition.reviewedDays = 1; condition.state = .learning
         let advancedStart = Date()
         let combined = try await reader.advancedSearch(condition, revision: 1, now: now, dayStartHour: 4)
