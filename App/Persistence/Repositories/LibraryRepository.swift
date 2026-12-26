@@ -173,11 +173,11 @@ extension StudyRepository {
     // One timestamp, one card snapshot and only today's logs. No displayed content,
     // full historical statistics, writes, or notification work in the polling path.
     func homeSnapshot(now: Date, cards: [QueueCard]? = nil, logs: [QueueLog]? = nil) throws -> HomeSnapshot {
-        let selected = try homeScope(), settings = try settings()
+        let selected = try homeScope(), settings = try settings(), preferences = try options()
         let day = StudyDay(calendar: calendar, startHour: settings.dayStartHour).interval(containing: now)
         let start = day.start, end = day.end
         let all = try cards ?? queueCards()
-        let scoped = try responseEligibleCards(scopedQueueCards(selected, cards: all), mode: options().sessionResponseMode ?? .cardDefault)
+        let scoped = try responseEligibleCards(scopedQueueCards(selected, cards: all), mode: preferences.sessionResponseMode ?? .cardDefault)
         let today = try logs ?? todayQueueLogs(cards: all, settings: settings, now: now)
         let builder = ReviewQueueBuilder(calendar: calendar)
         let global = builder.counts(cards: all, logs: today, settings: settings, now: now)
@@ -190,7 +190,8 @@ extension StudyRepository {
                             hasCards: !all.isEmpty, dayStart: start,
                             nextRefresh: min(end, all.filter { !$0.suspended && !$0.isHidden(at: now) && $0.state != "new" && $0.due > now }.map(\.due).min() ?? end),
                             studyPaused: !scoped.isEmpty && scoped.allSatisfy(\.studyPaused),
-                            medianAnswerSeconds: try homeAnswerMedian(cardIDs: Set(scoped.filter { !$0.suspended && !$0.isHidden(at: now) }.map(\.id)), responseMode: options().sessionResponseMode ?? .cardDefault, now: now, day: start))
+                            hasCustomPractice: preferences.customPractice != nil,
+                            medianAnswerSeconds: try homeAnswerMedian(cardIDs: Set(scoped.filter { !$0.suspended && !$0.isHidden(at: now) }.map(\.id)), responseMode: preferences.sessionResponseMode ?? .cardDefault, now: now, day: start))
     }
     func duplicate(of input: NoteInput) throws -> Note? {
         let question = ImportParser.normalized(input.question), answer = ImportParser.normalized(input.answer)

@@ -162,7 +162,7 @@ struct CustomStudyView: View {
     }
 }
 
-private struct CustomPracticeView: View {
+struct CustomPracticeView: View {
     @Bindable var store: StudyStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase

@@ -962,12 +962,13 @@ final class StudyRepository {
 
     func presentation(now: Date, cards: [QueueCard]? = nil) throws -> ReviewPresentation? {
         guard let draft = try session() else { return nil }
-        let all = try cards ?? queueCards()
+        let all = try cards ?? queueCards(), sessionScope = try scope()
+        let progress = try options().activeSessionProgress
         let mode = StudyMode(rawValue: draft.mode) ?? .review
         let item = try draft.cardID.flatMap { id in
             try all.first(where: { $0.id == id })?.studyPaused == true ? nil : noteItems(cardID: id).first
         }
-        let short = try responseEligibleCards(scopedQueueCards(scope(), cards: all), mode: options().activeSessionProgress?.responseMode ?? .cardDefault).filter {
+        let short = try responseEligibleCards(scopedQueueCards(sessionScope, cards: all), mode: progress?.responseMode ?? .cardDefault).filter {
             !$0.suspended && !$0.isHidden(at: now) && ($0.state == "learning" || $0.state == "relearning") && $0.due > now
                 && (mode != .new || draft.touchedCardIDs.contains($0.id))
         }.map(\.due).min()
@@ -978,14 +979,14 @@ final class StudyRepository {
         } : nil
         let sessionAnswerProgress = try sessionProgress()
         let visibleAnswerTotal = sessionAnswerProgress.flatMap { $0.limit > 0 ? $0.limit : nil }
-        return ReviewPresentation(card: item, mode: mode,
+        return ReviewPresentation(card: item, scope: sessionScope, isCustomStudy: progress?.customStudy != nil, mode: mode,
                                   responseMode: requested == .ordering && reason != nil ? .mental : requested,
                                   typedDraft: draft.typedDraft, answerRevealed: draft.answerRevealed,
                                   canUndo: draft.undoLogID != nil, nextShortDue: short,
                                   ordering: ordering, orderingUnavailable: reason,
                                   emptyState: item == nil ? try emptyState(draft: draft, mode: mode, short: short, now: now, all: all) : nil,
                                   sessionProgress: sessionAnswerProgress, visibleAnswerTotal: visibleAnswerTotal,
-                                  sessionProgressUsesCards: try options().activeSessionProgress?.reviewSetLimit != nil)
+                                  sessionProgressUsesCards: progress?.reviewSetLimit != nil)
     }
     private func emptyState(draft: SessionDraft, mode: StudyMode, short: Date?, now: Date, all: [QueueCard]) throws -> ReviewEmptyState {
         let sessionCount = try sessionProgress()
@@ -1012,7 +1013,7 @@ final class StudyRepository {
         }
         if response == .ordering && cards.isEmpty && !scoped.isEmpty {
             return ReviewEmptyState(reason: .noTargets, title: "並び替えに対応するカードがありません",
-                                    message: "英文の一問一答・記述式カードが対象です。ホームの学習設定で回答形式または学習対象を変更してください。", suggestsScopeChange: true)
+                                    message: "英文の一問一答・記述式カードが対象です。ホームの「1回の学習」で回答形式を変更するか、学習対象を変更してください。", suggestsScopeChange: true)
         }
         let limit = mode != .review && counts.eligibleNew > 0 && counts.newRemaining == 0
         let global = builder.counts(cards: all, logs: logs, settings: settings, now: now)

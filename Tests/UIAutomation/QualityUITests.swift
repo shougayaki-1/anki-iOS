@@ -5,8 +5,8 @@ final class QualityUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-garden", "growth"]
         app.launch()
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 15))
-        app.buttons["start-new"].tap()
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15))
+        app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
         app.buttons["revealAnswer"].tap(); app.buttons["grade-3"].tap()
         app.buttons["pauseStudy"].tap()
@@ -458,8 +458,8 @@ final class QualityUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-scale", "-study-performance"]
         app.launch()
         XCTAssertTrue(app.staticTexts["dueCount"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["dueCount"].label.contains("3000枚"))
-        app.buttons["start-review"].tap()
+        XCTAssertTrue(app.buttons["startRecommended"].label.contains("復習待ち：3000枚"))
+        app.buttons["startRecommended"].tap()
         let question = app.staticTexts["reviewQuestion"]
         XCTAssertTrue(question.waitForExistence(timeout: 10)); let first = question.label
         app.buttons["revealAnswer"].tap(); app.buttons["grade-3"].tap(); app.buttons["undoReview"].tap()
@@ -556,7 +556,7 @@ final class QualityUITests: XCTestCase {
         app.buttons["closeImport"].tap()
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 10))
         app.buttons["revealAnswer"].tap()
         XCTAssertTrue(app.staticTexts["modelAnswer"].waitForExistence(timeout: 5))
@@ -620,7 +620,7 @@ final class QualityUITests: XCTestCase {
         app.buttons["saveNote"].tap()
         XCTAssertTrue(app.staticTexts["Write the capital"].waitForExistence(timeout: 5))
         app.tabBars.buttons["ホーム"].tap()
-        let start = app.buttons["start-new"]; scrollTo(start, app: app); start.tap()
+        let start = app.buttons["startRecommended"]; scrollTo(start, app: app); start.tap()
         let hintToggle = app.buttons["toggleHint"]
         scrollTo(hintToggle, app: app); hintToggle.tap()
         XCTAssertEqual(app.staticTexts["studyHint"].label, "Think of a Japanese city")
@@ -681,7 +681,7 @@ extension QualityUITests {
         let result = app.staticTexts["imageImportResult"]
         XCTAssertTrue(result.waitForExistence(timeout: 20)); XCTAssertTrue(result.label.contains("新規 100ノート"))
         app.buttons["closeImageImport"].tap()
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["reviewQuestion"].label, "画像を見て答えてください")
         app.buttons["revealAnswer"].tap()
@@ -708,7 +708,7 @@ extension QualityUITests {
                 app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-performance",
                                        basic ? "-study-test-scale-basic" : "-study-test-scale"]
                 app.launch()
-                let startButton = app.buttons[basic ? "start-new" : "start-review"]
+                let startButton = app.buttons["startRecommended"]
                 XCTAssertTrue(startButton.waitForExistence(timeout: 60))
                 app.terminate() // Fixture generation is excluded; filesystem caches remain warm.
                 func operation(_ name: String, _ body: () -> Void) {
@@ -776,7 +776,7 @@ extension QualityUITests {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-scale-basic", "-study-performance"]
         app.launch()
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 60))
         app.tabBars.buttons["ライブラリ"].tap()
         let search = app.searchFields.firstMatch
         for _ in 0..<4 where !search.isHittable { app.swipeDown() }

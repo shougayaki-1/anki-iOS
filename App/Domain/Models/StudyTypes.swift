@@ -180,6 +180,7 @@ struct HomeSnapshot: Equatable {
     let dayStart: Date
     let nextRefresh: Date
     var studyPaused = false
+    var hasCustomPractice = false
     var medianAnswerSeconds: Double? = nil
 }
 
@@ -198,7 +199,9 @@ struct HomeRecommendation: Equatable {
     var policy: ReviewOrderPolicy {
         mode == .review && answerLimit > 0 && cardCount > answerLimit ? .forgettingRisk : .traditional
     }
-    var title: String { mode == .review ? "おすすめの復習を始める" : "おすすめの新規学習を始める" }
+    var firstStep: String {
+        mode == .review ? "まず復習\(estimatedAnswers)枚" : "新規\(estimatedAnswers)枚から"
+    }
     var poolText: String { "\(mode == .review ? "復習待ち" : "新規カード")：\(cardCount)枚" }
     var limitText: String { answerLimit == 0 ? "今回は回答上限なし" : "今回は最大\(answerLimit)回答" }
     var reason: String {
@@ -225,9 +228,11 @@ enum AnswerTimeEstimate {
 
 struct ReviewPresentation {
     let card: NoteItem?
+    let scope: LearningScope
+    let isCustomStudy: Bool
     let mode: StudyMode
     let responseMode: ResponseMode
-    let typedDraft: String
+    var typedDraft: String
     let answerRevealed: Bool
     let canUndo: Bool
     let nextShortDue: Date?
@@ -286,33 +291,26 @@ struct ReviewEmptyState: Equatable {
 
 // Primary actions preserve the existing session; replacement is a secondary action.
 enum HomePrimaryAction: Equatable {
-    case resume(StudyMode), waiting(Date), complete
+    case resume(StudyMode), resumePractice, waiting(Date), complete
     case start(StudyMode, Int), addCards, unavailable
 
     var title: String {
         switch self {
-        case .resume: return "続きから再開"
+        case .resume, .resumePractice: return "続きから"
         case .waiting: return "短期復習の待機中"
-        case .complete: return "今回の学習を完了"
-        case let .start(mode, _): return mode.title
+        case .complete: return "今回の結果を確認"
+        case .start: return "学習を始める"
         case .addCards: return "カードを追加する"
         case .unavailable: return "今は学習できるカードがありません"
         }
     }
-    func buttonTitle(answerLimit: Int) -> String {
-        guard case let .start(mode, _) = self else { return title }
-        return HomeStudyPresentation.startTitle(mode: mode, answerLimit: answerLimit)
-    }
-    func accessibilityLabel(answerLimit: Int) -> String {
-        guard case let .start(mode, count) = self else { return title }
-        return buttonTitle(answerLimit: answerLimit) + "。" + HomeStudyPresentation.cardPool(mode: mode, count: count)
-    }
     var identifier: String {
         switch self {
         case .resume: return "resumeStudy"
+        case .resumePractice: return "resumeCustomPractice"
         case .waiting: return "waitingStudy"
         case .complete: return "completeStudy"
-        case let .start(mode, _): return "start-\(mode.rawValue)"
+        case .start: return "startRecommended"
         case .addCards: return "addFirstHomeNote"
         case .unavailable: return "unavailableStudy"
         }
@@ -347,7 +345,7 @@ enum HomeStudyPresentation {
 
     static func explanation(answerLimit: Int) -> String {
         let limit = answerLimit == 0 ? "回答数の上限はありません。" : "1回の学習は最大\(answerLimit)回の回答で終了します。"
-        return limit + "同じカードへの再回答も数えます。出題できるカードがなくなると、上限より前に終了することがあります。"
+        return limit + "復習は開始時の対象を1回ずつ、新規・復習＋新規は再回答も含めて数えます。対象がなくなれば上限前に終了します。"
     }
 }
 
@@ -362,7 +360,7 @@ enum StudyError: LocalizedError {
         case .unsupportedContent: return "このデータ形式はまだ編集できません。"
         case .newLimitReached: return "今日の新規カード上限に達しました。"
         case .cannotUndo: return "直前の評価後に状態が変わったため、取り消せません。"
-        case .noOrderingCards: return "今は並び替えで学習できるカードがありません。英文の一問一答・記述式が対象です。学習設定の回答形式や学習対象を確認してください。"
+        case .noOrderingCards: return "今は並び替えで学習できるカードがありません。英文の一問一答・記述式が対象です。「1回の学習」の回答形式や学習対象を確認してください。"
         case .noAvailableCards: return "今はこの条件で学習できるカードがありません。学習対象を確認してください。"
         case .noSession: return "学習セッションがありません。"
         }

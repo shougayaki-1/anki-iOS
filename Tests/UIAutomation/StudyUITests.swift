@@ -2,6 +2,15 @@ import XCTest
 import UIKit
 
 final class StudyUITests: XCTestCase {
+    private func showStudyMethods(_ app: XCUIApplication) {
+        if app.buttons["openSessionAnswerLimit"].exists { return }
+        let methods = app.descendants(matching: .any)["学習方法を変更"].firstMatch
+        XCTAssertTrue(methods.waitForExistence(timeout: 15))
+        scrollTo(methods, app: app)
+        methods.tap()
+        XCTAssertTrue(app.buttons["openSessionAnswerLimit"].waitForExistence(timeout: 5))
+    }
+
     func testLiveActivityRepresentativeSessionResumeAndSetting() {
         let app = XCUIApplication()
         app.terminate()
@@ -53,6 +62,7 @@ final class StudyUITests: XCTestCase {
             let app = XCUIApplication()
             app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-recommendation", "five", "-study-test-reduce-motion"]
             app.launch()
+            if action == "start-review" { showStudyMethods(app) }
             XCTAssertTrue(app.buttons[action].waitForExistence(timeout: 15))
             app.buttons[action].tap()
             var questions = Set<String>()
@@ -78,8 +88,8 @@ final class StudyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-celebration-flow", "-study-test-reduce-motion"]
         app.launch()
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 15))
-        app.buttons["start-new"].tap()
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15))
+        app.buttons["startRecommended"].tap()
         for _ in 0..<3 {
             XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
             app.buttons["revealAnswer"].tap(); app.buttons["grade-4"].tap()
@@ -149,7 +159,7 @@ final class StudyUITests: XCTestCase {
             if scenario == "empty" {
                 XCTAssertTrue(app.staticTexts["今は学習できるカードがありません"].waitForExistence(timeout: 15))
                 XCTAssertFalse(recommendation.exists)
-                XCTAssertFalse(app.buttons["start-review"].isEnabled)
+                XCTAssertFalse(app.buttons["start-review"].exists)
             } else if scenario == "resume" {
                 XCTAssertTrue(app.buttons["resumeStudy"].waitForExistence(timeout: 15))
                 XCTAssertFalse(recommendation.exists)
@@ -160,7 +170,13 @@ final class StudyUITests: XCTestCase {
                 XCTAssertTrue(recommendation.label.contains(scenario == "many" ? "復習待ち：200枚" : "復習待ち：1枚"))
                 XCTAssertTrue(recommendation.label.contains(scenario == "many" ? "約8分" : "約1分"))
                 XCTAssertLessThan(recommendation.frame.maxY, app.tabBars.firstMatch.frame.minY)
-                XCTAssertGreaterThan(app.staticTexts["今日の学習（全デッキ）"].frame.minY, recommendation.frame.minY)
+                XCTAssertLessThan(app.staticTexts["今日の学習（全デッキ）"].frame.minY, recommendation.frame.minY)
+                XCTAssertTrue(recommendation.label.hasPrefix("学習を始める"))
+                XCTAssertTrue(recommendation.label.contains(scenario == "many" ? "まず復習20枚" : "まず復習1枚"))
+                XCTAssertGreaterThanOrEqual(recommendation.frame.height, 56)
+                XCTAssertFalse(app.buttons["start-mixed"].exists)
+                XCTAssertFalse(app.buttons["openSessionAnswerLimit"].exists)
+                app.descendants(matching: .any)["おすすめの詳細"].firstMatch.tap()
                 XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "忘れそうなカードから")).count, scenario == "many" ? 1 : 0)
             }
             attach(app, "Issue187-" + scenario)
@@ -181,6 +197,7 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(start.label.contains("最大20回答"))
         XCTAssertTrue(start.label.contains("新規カード：1枚"))
         for limit in [10, 0, 20] {
+            showStudyMethods(app)
             scrollTo(app.buttons["openSessionAnswerLimit"], app: app)
             app.buttons["openSessionAnswerLimit"].tap()
             let choice = app.buttons[limit == 0 ? "回答上限なし" : "最大\(limit)回答"]
@@ -198,10 +215,11 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
         let remainingBeforePause = app.staticTexts["remainingQuestions"].label
         app.buttons["pauseStudy"].tap()
+        showStudyMethods(app)
         scrollTo(app.buttons["openSessionAnswerLimit"], app: app)
         app.buttons["openSessionAnswerLimit"].tap()
         app.buttons["最大10回答"].tap(); app.buttons["閉じる"].tap()
-        XCTAssertEqual(app.buttons["resumeStudy"].label, "続きから再開")
+        XCTAssertEqual(app.buttons["resumeStudy"].label, "続きから")
         scrollTo(app.buttons["resumeStudy"], app: app)
         app.buttons["resumeStudy"].tap()
         XCTAssertTrue(app.staticTexts["remainingQuestions"].waitForExistence(timeout: 5))
@@ -224,7 +242,7 @@ final class StudyUITests: XCTestCase {
         app.typeKey("s", modifierFlags: .command)
         XCTAssertTrue(app.buttons["editNote"].waitForExistence(timeout: 10))
         app.typeKey("1", modifierFlags: .command)
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 10)); app.buttons["start-new"].tap()
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 10)); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["reviewQuestion"].label.contains("Mac edited"))
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: .command)
@@ -249,7 +267,7 @@ final class StudyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-hints"]
         app.launch()
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 20)); app.buttons["start-new"].tap()
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 20)); app.buttons["startRecommended"].tap()
         var seen = Set<String>()
         for index in 0..<7 {
             XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
@@ -310,7 +328,7 @@ final class StudyUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         let home = app.buttons["sidebarTab-0"]
         XCTAssertTrue(home.waitForExistence(timeout: 10)); home.tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
         let text = app.staticTexts["reviewQuestion"]
         XCTAssertTrue(text.label.contains("iPad edited"))
@@ -363,7 +381,7 @@ final class StudyUITests: XCTestCase {
         app.buttons["previewReveal"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["previewAnswer"].exists)
         app.buttons["closePreview"].tap(); app.buttons["saveNote"].tap()
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["reviewQuestion"].waitForExistence(timeout: 10))
         attach(app, prefix + "-review")
         app.buttons["revealAnswer"].tap(); app.buttons["grade-3"].tap()
@@ -378,7 +396,7 @@ final class StudyUITests: XCTestCase {
         let app = app()
         create(app, question: "Weak practice question", answer: "Weak practice answer")
         app.tabBars.buttons["ホーム"].tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         app.buttons["revealAnswer"].tap()
         app.buttons["grade-1"].tap()
         app.buttons["pauseStudy"].tap()
@@ -458,15 +476,17 @@ final class StudyUITests: XCTestCase {
         let app = app()
         create(app, question: "Mode snapshot", answer: "Tokyo")
         app.tabBars.buttons["ホーム"].tap()
+        showStudyMethods(app)
         app.buttons["openSessionAnswerLimit"].tap()
         app.buttons["sessionResponseMode"].tap()
         app.buttons["文字入力"].tap()
         app.buttons["閉じる"].tap()
         app.terminate(); app.launch()
+        showStudyMethods(app)
         app.buttons["openSessionAnswerLimit"].tap()
         XCTAssertTrue(app.buttons["sessionResponseMode"].label.contains("文字入力"))
         app.buttons["閉じる"].tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.textFields["typedAnswer"].waitForExistence(timeout: 10)
             || app.textViews["typedAnswer"].exists)
     }
@@ -529,7 +549,7 @@ final class StudyUITests: XCTestCase {
         create(app, question: "Stats first", answer: "One")
         create(app, question: "Stats second", answer: "Two")
         app.tabBars.buttons["ホーム"].tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         app.buttons["revealAnswer"].tap()
         scrollTo(app.buttons["grade-4"], app: app)
         app.buttons["grade-4"].tap()
@@ -645,9 +665,9 @@ final class StudyUITests: XCTestCase {
         create(app, question: "Progress test question", answer: "Progress test answer")
         create(app, question: "Progress test question 2", answer: "Progress test answer 2")
         app.tabBars.buttons["ホーム"].tap()
-        XCTAssertTrue(app.buttons["openSessionAnswerLimit"].exists)
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 15))
-        app.buttons["start-new"].tap()
+        XCTAssertFalse(app.buttons["openSessionAnswerLimit"].exists)
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15))
+        app.buttons["startRecommended"].tap()
         let remaining = app.staticTexts["remainingQuestions"]
         XCTAssertTrue(remaining.waitForExistence(timeout: 10))
         XCTAssertEqual(remaining.label, "上限まであと20回答")
@@ -664,7 +684,7 @@ final class StudyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-hints"]
         app.launch()
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 15)); app.buttons["start-new"].tap()
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15)); app.buttons["startRecommended"].tap()
         var reverse = 0, hinted = 0, images = 0, clozes = 0
         for _ in 0..<7 {
             let question = app.staticTexts["reviewQuestion"]
@@ -717,7 +737,7 @@ final class StudyUITests: XCTestCase {
         scrollTo(hint, app: app)
         XCTAssertEqual(hint.value as? String, "Recall the first letter")
         app.buttons["saveNote"].tap()
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["studyHint"].exists)
         app.segmentedControls["reviewModePicker"].buttons["文字入力"].tap()
@@ -831,19 +851,19 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["学習設定"].waitForExistence(timeout: 5))
         editNumber(app, id: "dailyNewLimit", text: "1")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["start-new"].isEnabled)
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["startRecommended"].isEnabled)
         XCTAssertFalse(app.buttons["changeNewLimit"].exists)
         app.terminate(); app.launch()
-        XCTAssertTrue(app.buttons["start-new"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["start-new"].isEnabled)
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["startRecommended"].isEnabled)
     }
 
     func testInterruptedReviewPrimaryResumesRevealedDraftWithoutConfirmation() {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-notification-due"]
         app.launch()
-        let start = app.buttons["start-review"]
+        let start = app.buttons["startRecommended"]
         XCTAssertTrue(start.waitForExistence(timeout: 15)); start.tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         let question = app.staticTexts["reviewQuestion"].label
@@ -869,7 +889,7 @@ final class StudyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-notification-due"]
         app.launch()
-        XCTAssertTrue(app.buttons["start-review"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15))
         attach(app, "Issue31-home-light")
         try app.performAccessibilityAudit(for: [.contrast, .textClipped, .sufficientElementDescription, .hitRegion]) { issue in
             guard let element = issue.element else {
@@ -899,6 +919,7 @@ final class StudyUITests: XCTestCase {
         }
         app.buttons["applyStudyFilter"].tap()
         XCTAssertTrue(app.staticTexts["newCount"].label.contains("1枚"))
+        showStudyMethods(app)
         XCTAssertFalse(app.buttons["start-review"].isEnabled)
         scrollTo(app.buttons["start-mixed"], app: app); app.buttons["start-mixed"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 5))
@@ -908,8 +929,10 @@ final class StudyUITests: XCTestCase {
         for _ in 0..<8 where !filter.exists || !filter.isHittable { app.swipeDown() }
         filter.tap(); app.buttons["resetStudyFilter"].tap()
         app.buttons["applyStudyFilter"].tap()
-        scrollTo(app.staticTexts["newCount"], app: app)
-        XCTAssertTrue(app.staticTexts["newCount"].label.contains("3枚"))
+        showStudyMethods(app)
+        scrollTo(app.buttons["start-new"], app: app)
+        XCTAssertTrue(app.buttons["start-new"].label.contains("3枚"))
+        app.swipeDown()
         app.buttons["resumeStudy"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["reviewQuestion"].label, "Both tags")
@@ -919,7 +942,7 @@ final class StudyUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-notification-due", "-study-test-accessibility", "-study-test-reduce-motion"]
         app.launch()
         XCTAssertTrue(app.buttons["openStudyFilter"].waitForExistence(timeout: 15))
-        let review = app.buttons["start-review"]
+        let review = app.buttons["startRecommended"]
         scrollTo(review, app: app); XCTAssertTrue(review.isHittable)
         attach(app, "Issue31-home-dark-largest-type")
         let filter = app.buttons["openStudyFilter"]
@@ -942,14 +965,17 @@ final class StudyUITests: XCTestCase {
     func testHomeEmptyWaitingAndModeSwitchCancellation() {
         let app = app()
         XCTAssertTrue(app.buttons["addFirstHomeNote"].waitForExistence(timeout: 15))
+        showStudyMethods(app)
         XCTAssertFalse(app.buttons["start-new"].isEnabled)
         scrollTo(app.buttons["start-mixed"], app: app); XCTAssertFalse(app.buttons["start-mixed"].isEnabled)
         create(app, question: "State question", answer: "State answer")
         app.tabBars.buttons["ホーム"].tap()
+        showStudyMethods(app)
         XCTAssertFalse(app.buttons["start-review"].isEnabled); XCTAssertTrue(app.buttons["start-new"].isEnabled)
-        app.buttons["start-new"].tap()
+        scrollTo(app.buttons["start-new"], app: app); app.buttons["start-new"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         app.buttons["pauseStudy"].tap()
+        showStudyMethods(app)
         scrollTo(app.buttons["start-mixed"], app: app); app.buttons["start-mixed"].tap()
         XCTAssertTrue(app.buttons["復習＋新規へ切り替える"].waitForExistence(timeout: 5))
         let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["キャンセル", "Cancel"])).firstMatch
@@ -967,6 +993,7 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(app.buttons["completeStudy"].exists)
         let waiting = app.staticTexts["nextShortReview"]
         scrollTo(waiting, app: app); XCTAssertTrue(waiting.exists)
+        showStudyMethods(app)
         scrollTo(app.buttons["start-new"], app: app)
         XCTAssertFalse(app.buttons["start-new"].isEnabled)
         scrollTo(app.buttons["start-mixed"], app: app)
@@ -985,7 +1012,7 @@ final class StudyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-notification-due"]
         app.launch()
-        let review = app.buttons["start-review"]
+        let review = app.buttons["startRecommended"]
         XCTAssertTrue(review.waitForExistence(timeout: 15)); XCTAssertTrue(review.isHittable)
         XCTAssertLessThan(review.frame.maxY, app.tabBars.firstMatch.frame.minY)
         XCTAssertTrue(app.staticTexts["dueCount"].label.contains("1枚"))
@@ -1005,7 +1032,7 @@ final class StudyUITests: XCTestCase {
         app.buttons["libraryActions"].tap(); app.buttons["createLibraryDeck"].tap()
         app.textFields["deckNameInput"].tap(); app.textFields["deckNameInput"].typeText("Empty deck")
         app.buttons["保存"].tap()
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 5))
         app.segmentedControls.buttons["文字入力"].tap()
         let input = app.descendants(matching: .any)["typedAnswer"]
@@ -1013,9 +1040,10 @@ final class StudyUITests: XCTestCase {
         if app.keyboards.firstMatch.exists { app.buttons["完了"].firstMatch.tap() }
         app.buttons["pauseStudy"].tap()
         func assertNewCount(_ count: Int) {
-            let countLabel = app.staticTexts["newCount"]
-            for _ in 0..<8 where !countLabel.exists || !countLabel.isHittable { app.swipeUp() }
-            XCTAssertTrue(app.staticTexts["newCount"].label.contains("\(count)枚"))
+            showStudyMethods(app)
+            let countLabel = app.buttons["start-new"]
+            scrollTo(countLabel, app: app)
+            XCTAssertTrue(countLabel.label.contains("\(count)枚"))
         }
         func selectEmpty() {
             let filter = app.buttons["openStudyFilter"]
@@ -1070,7 +1098,7 @@ final class StudyUITests: XCTestCase {
         attach(app, "forecast-normal-30-days")
         app.tabBars.buttons["ホーム"].tap()
         XCTAssertTrue(app.staticTexts["newCount"].label.contains("1枚"))
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
     }
 
@@ -1112,7 +1140,7 @@ final class StudyUITests: XCTestCase {
         app.buttons["libraryActions"].tap(); app.buttons["createLibraryDeck"].tap()
         app.textFields["deckNameInput"].tap(); app.textFields["deckNameInput"].typeText("Bulk destination")
         app.buttons["保存"].tap()
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         app.buttons["revealAnswer"].tap(); app.buttons["grade-4"].tap(); app.buttons["pauseStudy"].tap()
         app.tabBars.buttons["ライブラリ"].tap()
@@ -1177,7 +1205,7 @@ final class StudyUITests: XCTestCase {
         scrollTo(order, app: app); order.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertEqual(order.value as? String, "1")
         app.terminate(); app.launch()
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         let q = app.staticTexts["reviewQuestion"], a = app.staticTexts["modelAnswer"]
         XCTAssertTrue(q.waitForExistence(timeout: 5)); XCTAssertFalse(a.exists)
         scrollTo(app.buttons["revealAnswer"], app: app); app.buttons["revealAnswer"].tap()
@@ -1194,7 +1222,7 @@ final class StudyUITests: XCTestCase {
     func testReviewGesturesDefaultOffDirectionsUndoAndRestart() {
         let app = app()
         createSwipeCard(app, question: "Swipe question", answer: "Swipe answer")
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["reviewSwipeHandle"].exists)
         app.buttons["pauseStudy"].tap()
@@ -1271,7 +1299,7 @@ final class StudyUITests: XCTestCase {
         let answer = (1...18).map { "Line \($0): Read this explanation before grading." }.joined(separator: "\n")
         createSwipeCard(app, question: "Long swipe question", answer: answer)
         enableReviewSwipes(app)
-        app.buttons["start-new"].tap(); app.buttons["revealAnswer"].tap()
+        app.buttons["startRecommended"].tap(); app.buttons["revealAnswer"].tap()
         let handle = app.descendants(matching: .any)["reviewSwipeHandle"]
         XCTAssertTrue(handle.waitForExistence(timeout: 5))
         XCTAssertEqual(handle.frame.height, 52, accuracy: 1)
@@ -1328,7 +1356,7 @@ final class StudyUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-accessibility"]
         app.launch()
         create(app, question: "Waiting question", answer: "Answer")
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         scrollTo(app.buttons["revealAnswer"], app: app); app.buttons["revealAnswer"].tap()
         scrollTo(app.buttons["grade-1"], app: app); app.buttons["grade-1"].tap()
         XCTAssertTrue(app.staticTexts["reviewEmptyTitle"].waitForExistence(timeout: 5))
@@ -1349,7 +1377,7 @@ final class StudyUITests: XCTestCase {
     func testFinishEmptySessionKeepsUndoUntilCompletion() {
         let app = app()
         create(app, question: "Finish question", answer: "Answer")
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         app.buttons["revealAnswer"].tap(); app.buttons["grade-4"].tap()
         XCTAssertTrue(app.staticTexts["reviewEmptyTitle"].waitForExistence(timeout: 5))
@@ -1383,7 +1411,7 @@ final class StudyUITests: XCTestCase {
         create(app, question: "Capital of Japan?", answer: "Tokyo")
         attach(app, "Phase1-library")
         app.tabBars.buttons["ホーム"].tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 5))
         app.buttons["revealAnswer"].tap()
         XCTAssertEqual(app.staticTexts["modelAnswer"].label, "Tokyo")
@@ -1421,7 +1449,7 @@ final class StudyUITests: XCTestCase {
     func testTypingDraftSurvivesProcessRestartAndModeChange() {
         let app = app()
         create(app, question: "Write the capital", answer: "Tokyo")
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-mixed"].tap()
+        app.tabBars.buttons["ホーム"].tap(); showStudyMethods(app); app.buttons["start-mixed"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 5))
         app.segmentedControls.buttons["文字入力"].tap()
         let input = app.descendants(matching: .any)["typedAnswer"]
@@ -1454,7 +1482,7 @@ final class StudyUITests: XCTestCase {
         let answer = Array(repeating: "The explanation includes several distinct steps and supporting examples.", count: 6).joined(separator: " ")
         create(app, question: question, answer: answer)
         app.tabBars.buttons["ホーム"].tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         let reveal = app.buttons["revealAnswer"]
         XCTAssertTrue(reveal.waitForExistence(timeout: 5))
         XCTAssertTrue(reveal.isHittable)
@@ -1483,7 +1511,7 @@ final class StudyUITests: XCTestCase {
         app.launch()
         create(app, question: "Accessibility question", answer: "Accessibility answer")
         app.tabBars.buttons["ホーム"].tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         app.buttons["revealAnswer"].tap()
 
@@ -1509,7 +1537,7 @@ final class StudyUITests: XCTestCase {
         let app = app()
         create(app, question: "Keyboard review question", answer: "Keyboard review answer")
         app.tabBars.buttons["ホーム"].tap()
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         app.segmentedControls.buttons["文字入力"].tap()
         let draft = app.descendants(matching: .any)["typedAnswer"]
         XCTAssertTrue(draft.waitForExistence(timeout: 5))
@@ -1539,7 +1567,7 @@ extension StudyUITests {
         XCTAssertTrue(toggle.waitForExistence(timeout: 5)); XCTAssertEqual(toggle.value as? String, "0")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, "1")
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         app.segmentedControls.buttons["文字入力"].tap()
         let input = app.descendants(matching: .any)["typedAnswer"]
         XCTAssertTrue(input.waitForExistence(timeout: 5)); input.tap(); input.typeText("Private answer")

@@ -50,6 +50,7 @@ final class StudyStore {
     var newSlotsRemaining = 0
     var homeFailure: String?
     var hasCards = false
+    var hasCustomPractice = false
     var homeMedianAnswerSeconds: Double?
     @ObservationIgnored private var homeCards: (repository: ObjectIdentifier, revision: Int, cards: [QueueCard])?
     @ObservationIgnored private var homeDayStart: Date?
@@ -317,6 +318,7 @@ final class StudyStore {
     }
     private func applyHomeSnapshot(_ snapshot: HomeSnapshot) {
         homeStudyPaused = snapshot.studyPaused
+        hasCustomPractice = snapshot.hasCustomPractice
         homeMedianAnswerSeconds = snapshot.medianAnswerSeconds
         if scope != snapshot.scope { scope = snapshot.scope }
         if counts != snapshot.counts { counts = snapshot.counts }
@@ -543,6 +545,7 @@ final class StudyStore {
             if let next = review.nextShortDue { return .waiting(next) }
             return .complete
         }
+        if hasCustomPractice { return .resumePractice }
         if !hasCards { return .addCards }
         if counts.due > 0 { return .start(.review, counts.due) }
         if counts.newRemaining > 0 { return .start(.new, counts.newRemaining) }
@@ -553,6 +556,7 @@ final class StudyStore {
         return HomeRecommendation(mode: mode, cardCount: count, answerLimit: sessionAnswerLimit, medianAnswerSeconds: homeMedianAnswerSeconds, scope: scope, responseMode: sessionResponseMode)
     }
     func startRecommended() {
+        guard !showingReview, homeFailure == nil else { return }
         let interval = PerformanceProbe.begin("Store.startRecommended")
         defer { PerformanceProbe.end(interval) }
         repository.recordPerformanceCounters("Recommended.beforeHome")
@@ -560,6 +564,7 @@ final class StudyStore {
         let referenceDate = clock()
         refreshHome(at: referenceDate)
         repository.recordPerformanceCounters("Recommended.afterHome")
+        guard homeFailure == nil, !hasCustomPractice else { return }
         let hasSession: Bool
         do {
             let checks = PerformanceProbe.begin("Store.recommendedChecks")
@@ -660,6 +665,7 @@ final class StudyStore {
         }
     }
     func resume() {
+        guard !showingReview else { return }
         celebrationRequested = false
         repository.withStudyQueueReuse {
             if perform(metadata: false, changed: false, { try repository.resume(now: clock()) }) { showingReview = true }
@@ -713,13 +719,6 @@ final class StudyStore {
             try repository.updateDraft(mode: mode, text: text, revealed: revealed, now: clock())
             if mode != nil || revealed != nil {
                 review = try repository.presentation(now: clock())
-            } else if let old = review {
-                review = ReviewPresentation(card: old.card, mode: old.mode, responseMode: mode ?? old.responseMode,
-                                           typedDraft: text ?? old.typedDraft, answerRevealed: revealed ?? old.answerRevealed,
-                                           canUndo: old.canUndo, nextShortDue: old.nextShortDue, ordering: old.ordering, orderingUnavailable: old.orderingUnavailable,
-                                           emptyState: old.emptyState, sessionProgress: old.sessionProgress,
-                                           visibleAnswerTotal: old.visibleAnswerTotal,
-                                           sessionProgressUsesCards: old.sessionProgressUsesCards)
             }
             if revealed == true && !wasRevealed && !swipePrepared { haptics.play(.reveal, mode: settings.hapticsMode) }
         } catch { failure = error.localizedDescription }
@@ -746,13 +745,8 @@ final class StudyStore {
         } catch { failure = error.localizedDescription }
     }
     private func applyPendingTypedDraft() {
-        guard let pending = pendingTypedDraft, let old = review, old.card?.cardID == pending.cardID else { return }
-        review = ReviewPresentation(card: old.card, mode: old.mode, responseMode: old.responseMode,
-                                   typedDraft: pending.text, answerRevealed: old.answerRevealed,
-                                   canUndo: old.canUndo, nextShortDue: old.nextShortDue, ordering: old.ordering,
-                                   orderingUnavailable: old.orderingUnavailable, emptyState: old.emptyState,
-                                   sessionProgress: old.sessionProgress, visibleAnswerTotal: old.visibleAnswerTotal,
-                                   sessionProgressUsesCards: old.sessionProgressUsesCards)
+        guard let pending = pendingTypedDraft, review?.card?.cardID == pending.cardID else { return }
+        review?.typedDraft = pending.text
     }
     @discardableResult
     func flushTypedDraft() -> Bool {

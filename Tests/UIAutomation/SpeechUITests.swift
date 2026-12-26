@@ -22,7 +22,7 @@ final class SpeechUITests: XCTestCase {
         app.buttons["saveNote"].tap()
 
         app.tabBars.buttons["ホーム"].tap()
-        let start = app.buttons["start-new"]
+        let start = app.buttons["startRecommended"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
 
@@ -88,7 +88,7 @@ extension SpeechUITests {
         app.buttons["saveNote"].tap()
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["speakQuestion"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["speakAnswer"].exists)
         app.buttons["speakQuestion"].tap()
@@ -224,7 +224,7 @@ extension SpeechUITests {
         app.buttons["closeDeckCompletion"].tap()
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["speakQuestion"].waitForExistence(timeout: 10))
         app.buttons["speakQuestion"].tap(); XCTAssertTrue(app.buttons["stopSpeech"].waitForExistence(timeout: 5))
         app.buttons["stopSpeech"].tap(); app.buttons["revealAnswer"].tap()
@@ -259,7 +259,7 @@ extension SpeechUITests {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "スクリプト")).firstMatch.exists)
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
         app.buttons["revealAnswer"].tap()
         XCTAssertTrue(app.buttons["grade-3"].waitForExistence(timeout: 5))

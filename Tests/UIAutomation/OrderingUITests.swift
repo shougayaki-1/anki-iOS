@@ -7,7 +7,7 @@ final class OrderingUITests: XCTestCase {
         if accessibility { app.launchArguments.append("-study-test-accessibility") }
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 15))
-        scrollTo(app.buttons["start-new"], app: app); app.buttons["start-new"].tap()
+        scrollTo(app.buttons["startRecommended"], app: app); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.staticTexts["reviewQuestion"].waitForExistence(timeout: 5))
         return app
     }
@@ -132,7 +132,7 @@ final class OrderingUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["previewAnswer"].label, "I walk to school every day.")
         attach(app, "Issue49-editor-ordering-preview")
         app.buttons["closePreview"].tap(); app.buttons["saveNote"].tap()
-        app.tabBars.buttons["ホーム"].tap(); app.buttons["start-new"].tap()
+        app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["ordering-token-0"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["modelAnswer"].exists)
         tap("toggleHint", app: app)

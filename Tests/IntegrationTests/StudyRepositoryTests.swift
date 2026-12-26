@@ -1629,6 +1629,8 @@ final class StudyRepositoryTests: XCTestCase {
             let before = try XCTUnwrap(repo.session())
             let id = before.id, cardID = before.cardID, undo = before.undoLogID
             let scope = try repo.scope(), logs = try repo.logs().map(\.id)
+            XCTAssertEqual(store.review?.scope, scope)
+            XCTAssertNotEqual(store.review?.scope, store.scope)
             store.resume()
             XCTAssertTrue(store.showingReview)
             XCTAssertEqual(try repo.session()?.id, id)
@@ -1656,15 +1658,15 @@ final class StudyRepositoryTests: XCTestCase {
             XCTAssertEqual(store.homeCardCount(.mixed), 80)
             XCTAssertEqual(store.homeCardCount(.review), 0)
             XCTAssertTrue(store.canStart(.new)); XCTAssertFalse(store.canStart(.review))
-            XCTAssertEqual(store.homePrimaryAction.buttonTitle(answerLimit: store.sessionAnswerLimit),
-                           HomeStudyPresentation.startTitle(mode: .new, answerLimit: limit))
+            XCTAssertEqual(store.homePrimaryAction.title, "学習を始める")
+            XCTAssertEqual(store.homeRecommendation?.firstStep, "新規\(limit == 0 ? 80 : limit)枚から")
         }
         store.changeSessionAnswerLimit(20)
         try repo.start(mode: .new, now: now)
         try repo.setSessionActive(false, now: now)
         try store.reload()
         store.changeSessionAnswerLimit(10)
-        XCTAssertEqual(store.homePrimaryAction.buttonTitle(answerLimit: store.sessionAnswerLimit), "続きから再開")
+        XCTAssertEqual(store.homePrimaryAction.title, "続きから")
         XCTAssertEqual(store.review?.sessionProgress?.limit, 20)
     }
 
@@ -2966,6 +2968,11 @@ extension StudyRepositoryTests {
         let beforeCards = try repo.cards().map { ($0.id, $0.fsrsPayload, $0.dueDate) }
         let beforeCounts = try repo.counts(now: now)
         try repo.startCustomPractice(condition, ids: preview.cardIDs, now: now)
+        let store = try StudyStore(container: repo.context.container, clock: { self.now })
+        XCTAssertEqual(store.homePrimaryAction, .resumePractice)
+        store.startRecommended()
+        XCTAssertNil(try store.repository.session())
+        XCTAssertEqual(try store.repository.options().customPractice?.cardIDs, preview.cardIDs)
         XCTAssertThrowsError(try repo.start(mode: .new, now: now))
         try repo.advanceCustomPractice(revealOnly: true, now: now)
         let restarted = StudyRepository(container: repo.context.container)

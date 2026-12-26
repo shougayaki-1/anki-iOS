@@ -117,7 +117,7 @@ final class OperationsUITests: XCTestCase {
         waitForExpectations(timeout: 10)
         let count = app.staticTexts["notificationCount"]
         XCTAssertTrue(count.waitForExistence(timeout: 10)); XCTAssertTrue(count.label.contains("0件"))
-        tab(app, "ホーム").tap(); app.buttons["start-new"].tap()
+        tab(app, "ホーム").tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         app.buttons["revealAnswer"].tap(); app.buttons["grade-1"].tap(); app.buttons["pauseStudy"].tap()
         tab(app, "設定").tap(); scrollTo(toggle, in: app)
@@ -176,9 +176,9 @@ final class OperationsUITests: XCTestCase {
             return
         }
         notification.tap()
-        XCTAssertTrue(app.buttons["start-review"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15))
         XCTAssertTrue(tab(app, "ホーム").isSelected)
-        app.buttons["start-review"].tap()
+        app.buttons["startRecommended"].tap()
         if app.buttons["復習するへ切り替える"].exists { app.buttons["復習するへ切り替える"].tap() }
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
         app.buttons["revealAnswer"].tap(); app.buttons["grade-4"].tap(); app.buttons["pauseStudy"].tap()
@@ -195,7 +195,7 @@ final class OperationsUITests: XCTestCase {
     func testNativeBackupExportAndImportPicker() {
         let app = launch(); create(app)
         let filename = "Study-UITest-\(UUID().uuidString.prefix(12))"
-        tab(app, "ホーム").tap(); app.buttons["start-new"].tap()
+        tab(app, "ホーム").tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         app.buttons["revealAnswer"].tap(); app.buttons["grade-4"].tap(); app.buttons["pauseStudy"].tap()
         tab(app, "設定").tap()

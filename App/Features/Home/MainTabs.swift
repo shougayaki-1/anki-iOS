@@ -236,16 +236,28 @@ struct MainTabs: View {
 
 struct HomeView: View {
     @Bindable var store: StudyStore
-    @State private var replacingWith: StudyMode?
+    private struct Replacement {
+        let mode: StudyMode
+        let sessionID: PersistentIdentifier
+    }
+    @State private var replacingWith: Replacement?
     @State private var editingScope = false
     @State private var adding = false
     @State private var showingHelp = false
     @State private var editingSessionAnswerLimit = false
+    @State private var showingPractice = false
     @Environment(\.scenePhase) private var scenePhase
 
-    private func start(_ mode: StudyMode) {
-        if store.review != nil { replacingWith = mode }
-        else { store.start(mode) }
+    private func start(_ mode: StudyMode, replacing confirmed: PersistentIdentifier? = nil) {
+        guard !store.showingReview, store.canStart(mode) else { return }
+        do {
+            // A shortcut can have replaced the draft since the last home snapshot.
+            if let session = try store.repository.session(), session.persistentModelID != confirmed {
+                replacingWith = Replacement(mode: mode, sessionID: session.persistentModelID)
+                return
+            }
+            store.start(mode)
+        } catch { store.failure = error.localizedDescription }
     }
     private var refreshDeadline: Date? {
         store.selectedTab == 0 && !store.showingReview && scenePhase == .active ? store.nextHomeRefresh : nil
@@ -257,60 +269,33 @@ struct HomeView: View {
                     Section {
                         Label("学習情報を読み込めません", systemImage: "exclamationmark.triangle")
                         Text(error).font(.footnote)
-                        Button("再試行") { store.perform { } }.accessibilityIdentifier("retryHome")
+                        Button("再試行") { store.perform { } }
+                            .buttonStyle(PrimaryActionStyle()).accessibilityIdentifier("retryHome")
                     }
                 } else {
-                    ReviewHeroSection(store: store) {
+                    DailyProgressSection(count: store.counts.learnedToday, goal: store.settings.dailyGoal)
+                    ReviewHeroSection(store: store, editScope: { editingScope = true },
+                                      editSession: { editingSessionAnswerLimit = true }) {
                         switch store.homePrimaryAction {
-                        case .resume: store.resume()
+                        case .resume, .complete, .waiting: store.resume()
+                        case .resumePractice: showingPractice = true
                         case .start: store.startRecommended()
                         case .addCards: adding = true
-                        case .complete: store.completeSession(); if store.celebrationRequested { store.presentCelebration() }
-                        case .waiting, .unavailable: break
+                        case .unavailable: break
                         }
                     }
-                }
-                if store.pendingCelebrationCount > 0 {
-                    Section {
-                        Button { store.presentCelebration() } label: {
-                            Label("今日の達成を見る", systemImage: "sparkles")
-                        }.accessibilityIdentifier("showPendingCelebration")
+                    if !store.hasCustomPractice, store.review?.isCustomStudy != true {
+                        OtherStudyModesSection(store: store, editSession: { editingSessionAnswerLimit = true },
+                                               start: { start($0) })
                     }
-                }
-                if store.homeFailure == nil {
+                    if store.pendingCelebrationCount > 0 {
+                        Section {
+                            Button { store.presentCelebration() } label: {
+                                Label("今日の達成を見る", systemImage: "sparkles")
+                            }.accessibilityIdentifier("showPendingCelebration")
+                        }
+                    }
                     ExamPlansHomeRow(store: store)
-                    DailyProgressSection(count: store.counts.learnedToday, goal: store.settings.dailyGoal)
-                }
-                if store.homeFailure == nil {
-                    OtherStudyModesSection(store: store, start: start)
-                }
-                if store.homeFailure == nil && store.hasCards && !store.canStart(.mixed) {
-                    Section {
-                        Text(store.sessionResponseMode == .ordering ? "今は並び替えで学習できるカードがありません。英文の一問一答・記述式が対象です。学習設定で回答形式を変更できます。" : "今はこの条件で学習できるカードがありません。")
-                        Button("学習対象を変更") { editingScope = true }
-                    }
-                }
-                Section {
-                    LearningScopeSelector(store: store) { editingScope = true }
-                    if store.sessionStudyPaused || store.homeStudyPaused || store.decks.first(where: { $0.id == store.scope.deckID })?.isEffectivelyStudyPaused == true {
-                        Label("このデッキは学習を休止しています", systemImage: "pause.circle")
-                        Text("データと回答下書きは保持しています。親デッキが休止中の場合は親を再開してください。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        Button("ライブラリで学習を再開") { store.selectedTab = 1 }
-                    }
-
-                    Button { editingSessionAnswerLimit = true } label: {
-                        HStack {
-                            Text("学習設定")
-                            Spacer()
-                            Text(HomeStudyPresentation.sessionSummary(answerLimit: store.sessionAnswerLimit, responseMode: store.sessionResponseMode))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .foregroundStyle(Color("SecondaryText"))
-                            Image(systemName: "chevron.down").font(.caption)
-                        }
-                    }
-                    .accessibilityIdentifier("openSessionAnswerLimit")
-                    .accessibilityHint("次の学習セッションの回答形式と回答数を選びます")
                 }
             }
             .navigationTitle("ホーム")
@@ -329,38 +314,17 @@ struct HomeView: View {
             .sheet(isPresented: $editingScope) { LearningScopeSheet(store: store, initial: store.scope) }
             .sheet(isPresented: $editingSessionAnswerLimit) {
                 NavigationStack {
-                    List {
-                        Section("回答形式") {
-                            Picker("回答形式", selection: Binding(get: { store.sessionResponseMode }, set: { store.changeSessionResponseMode($0) })) {
-                                ForEach(SessionResponseMode.allCases, id: \.self) { mode in
-                                    Text(mode.title).tag(mode)
-                                }
-                            }.accessibilityIdentifier("sessionResponseMode")
-                            Text("次に開始する学習に適用します。中断中の学習は開始時の設定を保持します。並び替えは対応する英文カードだけを出題します。")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        ForEach([10, 20, 30, 0], id: \.self) { count in
-                            Button {
-                                store.changeSessionAnswerLimit(count)
-                            } label: {
-                                HStack {
-                                    Text(count == 0 ? "回答上限なし" : "最大\(count)回答")
-                                    Spacer()
-                                    if store.sessionAnswerLimit == count {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }.foregroundStyle(.primary)
+                    SessionSettingsView(store: store)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("閉じる") { editingSessionAnswerLimit = false }
                             }
                         }
-                    }
-                    .navigationTitle("学習設定")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("閉じる") { editingSessionAnswerLimit = false }
-                        }
-                    }
                 }
                 .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showingPractice, onDismiss: { store.refreshHome() }) {
+                CustomPracticeView(store: store)
             }
             .sheet(isPresented: $adding) { NoteEditorView(store: store, item: nil) }
             .sheet(isPresented: $showingHelp) {
@@ -371,20 +335,23 @@ struct HomeView: View {
                         }
                         Section("1回の学習") {
                             Text(HomeStudyPresentation.explanation(answerLimit: store.sessionAnswerLimit))
-                            Text("学習設定は次に開始する学習に適用します。中断中の学習は開始時の設定と残り回答数を保持します。今日の学習はユニークカード枚数で、回答回数とは別です。")
+                            Text("「1回の学習」の変更は次に始める学習に適用します。今日の学習は同じカードを1枚と数え、目標に達した後も続けられます。")
                         }
                         Section { Text("新規学習の短期復習も同じセッションで出題します。復習＋新規は復習3枚に新規1枚を基本に組み合わせます。新規枠は全デッキ・全モード共通です。") }
                     }.navigationTitle("学習モード")
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { showingHelp = false } } }
                 }
             }
-            .confirmationDialog("中断中の学習を新しいモードに切り替えますか？",
-                                isPresented: Binding(get: { replacingWith != nil }, set: { if !$0 { replacingWith = nil } })) {
-                if let mode = replacingWith {
-                    Button("\(mode.title)へ切り替える") { replacingWith = nil; store.start(mode) }
+            .confirmationDialog("中断中の学習を切り替えますか？",
+                                isPresented: Binding(get: { replacingWith != nil }, set: { if !$0 { replacingWith = nil } }),
+                                titleVisibility: .visible, presenting: replacingWith) { replacement in
+                Button("\(replacement.mode.title)へ切り替える", role: .destructive) {
+                    start(replacement.mode, replacing: replacement.sessionID)
                 }
-                Button("キャンセル", role: .cancel) { replacingWith = nil }
-            } message: { Text("未確定の回答下書きは破棄されます。確定済みの学習履歴は残ります。") }
+                Button("キャンセル", role: .cancel) {}
+            } message: { _ in
+                Text("中断中の進捗と回答下書きを破棄し、直前の評価を取り消せなくなります。確定済みの履歴と復習予定は残ります。")
+            }
             .onAppear { store.refreshHome() }
             .task(id: refreshDeadline) {
                 guard let deadline = refreshDeadline else { return }
@@ -397,143 +364,216 @@ struct HomeView: View {
     }
 }
 
+struct SessionSettingsView: View {
+    let store: StudyStore
+    var body: some View {
+        List {
+            Section {
+                Picker("回答形式", selection: Binding(get: { store.sessionResponseMode }, set: { store.changeSessionResponseMode($0) })) {
+                    ForEach(SessionResponseMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }.accessibilityIdentifier("sessionResponseMode")
+            } footer: {
+                Text("次の学習から適用します。中断中の学習には影響しません。並び替えは対応する英文カードだけが対象です。")
+            }
+            Section {
+                ForEach([10, 20, 30, 0], id: \.self) { count in
+                    Button {
+                        store.changeSessionAnswerLimit(count)
+                    } label: {
+                        HStack {
+                            Text(count == 0 ? "回答上限なし" : "最大\(count)回答").foregroundStyle(.primary)
+                            Spacer()
+                            if store.sessionAnswerLimit == count { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+            } header: { Text("1回の上限") } footer: {
+                Text("復習は開始時の対象を1枚ずつ、上限まで。新規・復習＋新規は同じカードへの再回答も数えます。")
+            }
+        }
+        .navigationTitle("1回の学習")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private extension StudyStore {
+    func scopeTitle(_ value: LearningScope) -> String {
+        let deck = value.deckID.map { id in decks.first { $0.id == id }?.name ?? "削除済みデッキ" } ?? "全デッキ"
+        let names = value.tagIDs.map { id in tags.first { $0.id == id }?.name ?? "削除済みタグ" }
+        return names.isEmpty ? deck : "\(deck) · \(names.joined(separator: "、"))"
+    }
+}
+
 struct LearningScopeSelector: View {
     let store: StudyStore
     let edit: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         Button(action: edit) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("学習対象").fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    if !typeSize.isAccessibilitySize {
-                        Text(summary).foregroundStyle(Color("SecondaryText")).lineLimit(1)
-                    }
-                    Image(systemName: "chevron.down").font(.caption)
-                }
-                if typeSize.isAccessibilitySize {
-                    Text(summary).foregroundStyle(Color("SecondaryText")).fixedSize(horizontal: false, vertical: true)
-                }
-            }.padding(.vertical, 4)
+            HStack {
+                Text(store.review == nil ? "学習対象" : "次に始める学習の対象")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Text(store.scopeTitle(store.scope)).foregroundStyle(Color("SecondaryText"))
+                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down").font(.caption)
+            }
         }.accessibilityIdentifier("openStudyFilter")
-            .accessibilityLabel("学習対象、\(summary)")
             .accessibilityHint("デッキとタグを変更します")
-    }
-    private var summary: String {
-        let deck = store.decks.first { $0.id == store.scope.deckID }?.name ?? "全デッキ"
-        let tags = store.tags.filter { store.scope.tagIDs.contains($0.id) }.map(\.name)
-        return tags.isEmpty ? deck : "\(deck) · \(tags.joined(separator: "、"))"
     }
 }
 
 struct ReviewHeroSection: View {
     let store: StudyStore
+    let editScope: () -> Void
+    let editSession: () -> Void
     let execute: () -> Void
     private var action: HomePrimaryAction { store.homePrimaryAction }
-    private var executable: Bool {
+    private var showsPrimaryAction: Bool {
         switch action {
         case .waiting, .unavailable: return false
         default: return true
         }
     }
+
     var body: some View {
         Section {
+            if store.review == nil && !store.hasCustomPractice {
+                LearningScopeSelector(store: store, edit: editScope)
+            }
             VStack(alignment: .leading, spacing: 12) {
                 switch action {
-                case let .resume(mode):
-                    Text("中断中の学習").font(.headline)
-                    Text(mode.title).font(.subheadline)
-                    Text("開始時の学習対象で続けます。回答下書きと確定済みの履歴は保持されます。")
-                        .font(.footnote).foregroundStyle(Color("SecondaryText"))
+                case .resume:
+                    if let review = store.review {
+                        Text(review.isCustomStudy ? "中断中のカスタム復習" : "中断中の学習").font(.headline)
+                        Text(store.scopeTitle(review.scope)).font(.subheadline)
+                        Text(review.sessionProgressLabel).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                case .resumePractice:
+                    Text("中断中のカスタム練習").font(.headline)
+                    Text("学習履歴や復習予定には反映しません。").font(.subheadline).foregroundStyle(.secondary)
                 case let .waiting(next):
                     Text(action.title).font(.headline)
-                    Text("次の短期復習: \(next.formatted(date: .omitted, time: .shortened))")
+                    Text("次の短期復習は\(next.formatted(date: .omitted, time: .shortened))です。")
                         .accessibilityIdentifier("nextShortReview")
-                    Text("開始時の学習対象で待機しています。期限になると続きから再開できます。")
-                    Button("今回の学習を完了", action: { store.completeSession() })
-                        .buttonStyle(SecondaryActionStyle())
-                        .accessibilityIdentifier("completeStudy")
+                    Button("学習に戻る", action: execute)
+                        .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("completeStudy")
                 case .complete:
-                    Text("今回の出題は完了しました").font(.headline)
-                    Text("確定済みの学習履歴と次回の予定を保存して、今回の学習を完了します。")
-                case let .start(mode, _):
+                    Text(store.review?.emptyState?.title ?? "今回の出題は完了しました").font(.headline)
+                case .start:
                     if let recommendation = store.homeRecommendation {
-                        Text("今日のおすすめ学習").font(.headline)
-                        Text(recommendation.poolText).font(.title2.bold())
-                            .accessibilityIdentifier(mode == .review ? "dueCount" : "newCount")
-                        HStack {
-                            Text(recommendation.limitText)
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(recommendation.firstStep).font(.title2.bold())
+                                .accessibilityIdentifier(recommendation.mode == .review ? "dueCount" : "newCount")
                             Spacer()
-                            Text("推定：" + recommendation.timeText)
-                        }.font(.subheadline)
-                        Text(recommendation.reason).font(.footnote).foregroundStyle(.secondary)
-                        DisclosureGroup("おすすめの詳細") {
-                            Text(HomeStudyPresentation.explanation(answerLimit: recommendation.answerLimit))
-                            Text(recommendation.estimateExplanation)
-                            Text(recommendation.mode == .review ? "今回の対象：\(recommendation.estimatedAnswers)枚を1回ずつ復習します。" : "今回の初回回答の目安：\(recommendation.estimatedAnswers)回答。今日の学習実績とは別です。")
-                        }.font(.footnote).foregroundStyle(.secondary)
+                            if recommendation.medianAnswerSeconds != nil {
+                                Text(recommendation.timeText).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 case .addCards:
                     Text("最初のカードを登録しましょう。").font(.headline)
                 case .unavailable:
-                    Text(action.title).font(.headline)
-                    if let next = store.nextShortDue {
-                        Text("次の短期復習: \(next.formatted(date: .omitted, time: .shortened))")
-                            .accessibilityIdentifier("nextShortReview")
-                    }
-                    if store.globalCounts.due > 0 { Text("ほかの学習対象に復習があります。") }
+                    unavailable
                 }
-                if executable {
-                    Button(action: execute) {
-                        Text(store.homeRecommendation?.title ?? action.title).font(.headline)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, minHeight: 56)
-                    }.buttonStyle(PrimaryActionStyle())
-                        .accessibilityIdentifier(store.homeRecommendation == nil ? action.identifier : "startRecommended")
-                        .accessibilityLabel(store.homeRecommendation.map { $0.title + "。" + $0.poolText + "。" + $0.limitText + "。推定：" + $0.timeText } ?? action.accessibilityLabel(answerLimit: store.sessionAnswerLimit))
+                if showsPrimaryAction {
+                    Button(action.title, action: execute)
+                        .buttonStyle(PrimaryActionStyle())
+                        .accessibilityIdentifier(action.identifier)
+                        .accessibilityLabel(store.homeRecommendation.map {
+                            action.title + "。" + $0.firstStep + "。" + $0.poolText + "。" + $0.limitText + "。推定：" + $0.timeText
+                        } ?? action.title)
                 }
             }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 4)
+            if let recommendation = store.homeRecommendation {
+                DisclosureGroup("おすすめの詳細") {
+                    Text(recommendation.reason)
+                    Text("\(recommendation.poolText)・\(recommendation.limitText)")
+                    Text(HomeStudyPresentation.explanation(answerLimit: recommendation.answerLimit))
+                    Text("所要時間の目安は\(recommendation.timeText)。\(recommendation.estimateExplanation)")
+                }.font(.footnote).foregroundStyle(.secondary)
+            }
+            if action == .unavailable, !store.sessionStudyPaused, store.isNewLimitReached {
+                HomeNewLimitRows(store: store)
+            }
+            if store.review != nil {
+                LearningScopeSelector(store: store, edit: editScope)
+            }
+        }
+    }
+
+    @ViewBuilder private var unavailable: some View {
+        if store.sessionStudyPaused || store.homeStudyPaused || store.decks.first(where: { $0.id == store.scope.deckID })?.isEffectivelyStudyPaused == true {
+            Label("このデッキは学習を休止しています", systemImage: "pause.circle")
+            Text("下書きは保持しています。親デッキが休止中の場合は親を再開してください。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("ライブラリで学習を再開") { store.selectedTab = 1 }
+                .buttonStyle(PrimaryActionStyle())
+        } else if store.isNewLimitReached {
+            Text("新規カードの上限に達しました").font(.headline)
+        } else if let next = store.nextShortDue {
+            Text("次の短期復習は\(next.formatted(date: .omitted, time: .shortened))です。")
+                .accessibilityIdentifier("nextShortReview")
+        } else if store.sessionResponseMode == .ordering {
+            Text("並び替えで学習できるカードがありません").font(.headline)
+            Text("英文の一問一答・記述式が対象です。").font(.footnote).foregroundStyle(.secondary)
+            Button("回答形式を変更", action: editSession).buttonStyle(PrimaryActionStyle())
+        } else {
+            Text(action.title).font(.headline)
+            if store.globalCounts.due > 0 || store.globalCounts.newRemaining > 0 {
+                Text("ほかの学習対象に学べるカードがあります。")
+            } else if store.counts.suspendedNew > 0 || store.counts.totalNew > 0 {
+                Text(store.newAvailabilityMessage)
+                Button("ライブラリで確認") { store.selectedTab = 1 }.buttonStyle(SecondaryActionStyle())
+            }
         }
     }
 }
 
 struct OtherStudyModesSection: View {
     let store: StudyStore
+    let editSession: () -> Void
     let start: (StudyMode) -> Void
     var body: some View {
         Section {
-            ForEach(StudyMode.allCases) { mode in
-                Button { start(mode) } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(mode.title).font(.headline)
-                                .foregroundStyle(Color.primary).fixedSize(horizontal: false, vertical: true)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption)
-                        }
-                        Text(HomeStudyPresentation.cardPool(mode: mode, count: store.homeCardCount(mode)))
-                            .font(.subheadline).foregroundStyle(Color("SecondaryText"))
-                            .accessibilityIdentifier(mode == .new ? "newCount" : "pool-\(mode.rawValue)")
-                    }.padding(.vertical, 6)
-                }.accessibilityIdentifier("start-\(mode.rawValue)").disabled(!store.canStart(mode))
-                    .accessibilityLabel((store.review == nil ? "" : "新しい学習：") + HomeStudyPresentation.startTitle(mode: mode, answerLimit: store.sessionAnswerLimit) + "。" + HomeStudyPresentation.cardPool(mode: mode, count: store.homeCardCount(mode)))
-                    .accessibilityHint((mode == .new ? store.newAvailabilityMessage : store.mixedAvailabilityMessage) + HomeStudyPresentation.explanation(answerLimit: store.sessionAnswerLimit))
-                if mode == .new {
-                    if store.counts.newRemaining == 0 {
-                        Text(store.newAvailabilityMessage).font(.footnote).foregroundStyle(Color("SecondaryText"))
-                            .accessibilityIdentifier("newAvailabilityMessage")
-                    }
-                    if store.isNewLimitReached {
-                        Text(store.newLimitRemainingMessage).font(.footnote)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("newLimitRemaining")
-                        NavigationLink("新規学習の上限を変更") { StudySettingsView(store: store) }
-                            .accessibilityIdentifier("changeNewLimit")
+            DisclosureGroup("学習方法を変更") {
+                Button(action: editSession) {
+                    Text(HomeStudyPresentation.sessionSummary(answerLimit: store.sessionAnswerLimit, responseMode: store.sessionResponseMode))
+                        .fixedSize(horizontal: false, vertical: true)
+                }.accessibilityIdentifier("openSessionAnswerLimit")
+                    .accessibilityHint("次の学習の回答形式と1回の上限を変更します")
+                ForEach(StudyMode.allCases) { mode in
+                    Button { start(mode) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(mode.title).font(.headline).foregroundStyle(.primary)
+                            Text(HomeStudyPresentation.cardPool(mode: mode, count: store.homeCardCount(mode)))
+                                .font(.subheadline).foregroundStyle(Color("SecondaryText"))
+                                .accessibilityIdentifier(mode == .new && store.homeRecommendation?.mode != .new ? "newCount" : "pool-\(mode.rawValue)")
+                        }.padding(.vertical, 4)
+                    }.accessibilityIdentifier("start-\(mode.rawValue)").disabled(!store.canStart(mode))
+                        .accessibilityLabel((store.review == nil ? "" : "新しい学習：") + HomeStudyPresentation.startTitle(mode: mode, answerLimit: store.sessionAnswerLimit) + "。" + HomeStudyPresentation.cardPool(mode: mode, count: store.homeCardCount(mode)))
+                        .accessibilityHint(mode == .new ? store.newAvailabilityMessage : mode.explanation)
+                    if mode == .new && !store.canStart(.new) && store.homePrimaryAction != .unavailable {
+                        if store.isNewLimitReached { HomeNewLimitRows(store: store) }
+                        else { Text(store.newAvailabilityMessage).font(.footnote).foregroundStyle(.secondary) }
                     }
                 }
             }
-        } header: { Text("学習を始める").foregroundStyle(Color("SecondaryText")) }
+        }
+    }
+}
+
+private struct HomeNewLimitRows: View {
+    let store: StudyStore
+    var body: some View {
+        Text(store.newAvailabilityMessage).font(.footnote).foregroundStyle(.secondary)
+            .accessibilityIdentifier("newAvailabilityMessage")
+        Text(store.newLimitRemainingMessage).font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("newLimitRemaining")
+        NavigationLink("新規学習の上限を変更") { StudySettingsView(store: store) }
+            .accessibilityIdentifier("changeNewLimit")
     }
 }
 

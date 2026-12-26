@@ -35,6 +35,7 @@ final class ReviewQueueTests: XCTestCase {
             for limit in [0, 10, 20] {
                 let value = HomeRecommendation(mode: .review, cardCount: count, answerLimit: limit, medianAnswerSeconds: 24)
                 XCTAssertEqual(value.poolText, "復習待ち：\(count)枚")
+                XCTAssertEqual(value.firstStep, "まず復習\(limit == 0 ? count : min(count, limit))枚")
                 XCTAssertEqual(value.estimatedAnswers, limit == 0 ? count : min(count, limit))
                 XCTAssertEqual(value.policy, limit > 0 && count > limit ? .forgettingRisk : .traditional)
                 XCTAssertEqual(value.reason.contains("忘れそう"), value.policy == .forgettingRisk)
@@ -73,20 +74,16 @@ final class ReviewQueueTests: XCTestCase {
                 let expected = mode.title + (limit == 0 ? "・上限なし" : "・最大\(limit)回答")
                 for count in [0, 3, 80] {
                     let action = HomePrimaryAction.start(mode, count)
-                    XCTAssertEqual(action.buttonTitle(answerLimit: limit), expected)
-                    XCTAssertFalse(action.buttonTitle(answerLimit: limit).contains("枚"))
-                    XCTAssertTrue(action.accessibilityLabel(answerLimit: limit).contains(expected))
-                    XCTAssertTrue(action.accessibilityLabel(answerLimit: limit).contains("\(count)枚"))
+                    XCTAssertEqual(action.title, "学習を始める")
+                    XCTAssertEqual(action.identifier, "startRecommended")
+                    XCTAssertEqual(HomeStudyPresentation.startTitle(mode: mode, answerLimit: limit), expected)
+                    XCTAssertTrue(HomeStudyPresentation.cardPool(mode: mode, count: count).contains("\(count)枚"))
                 }
                 XCTAssertFalse(HomeStudyPresentation.explanation(answerLimit: limit).contains("すべて"))
             }
         }
-        for action in [HomePrimaryAction.resume(.new), .waiting(Date()), .complete, .addCards, .unavailable] {
-            for limit in [10, 20, 30, 0] {
-                XCTAssertEqual(action.buttonTitle(answerLimit: limit), action.title)
-                XCTAssertEqual(action.accessibilityLabel(answerLimit: limit), action.title)
-            }
-        }
+        XCTAssertEqual(HomePrimaryAction.resume(.new).title, "続きから")
+        XCTAssertEqual(HomePrimaryAction.resumePractice.title, "続きから")
     }
     func testHiddenImagesNeverHideImageOcclusionAndDefaultsStayCompatible() {
         let defaults = ReviewAppearance()
