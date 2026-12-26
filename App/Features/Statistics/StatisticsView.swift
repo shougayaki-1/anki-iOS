@@ -332,15 +332,10 @@ struct MemoryAnalysisView: View {
     @Bindable var store: StudyStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var days = 30
-    private var scopeLabel: String {
-        let deck = store.decks.first { $0.id == store.statisticsScope.deckID }?.name ?? "すべてのデッキ"
-        let tags = store.tags.filter { store.statisticsScope.tagIDs.contains($0.id) }.map(\.name)
-        return deck + (tags.isEmpty ? "" : " · " + tags.joined(separator: "、"))
-    }
     var body: some View {
         List {
             Section("対象") {
-                Text(scopeLabel)
+                Text(store.statisticsScopeDescription)
                 Text("記録タブのデッキ（子孫を含む）・タグ条件を使用します。")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("最新の状態に更新", systemImage: "arrow.clockwise") { store.refreshStatistics() }

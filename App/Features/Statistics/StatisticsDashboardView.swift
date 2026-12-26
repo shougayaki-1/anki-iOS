@@ -149,11 +149,17 @@ private struct StatisticsBreakdown<Content: View>: View {
     }
 }
 
-private extension StudyStore {
+extension StudyStore {
+    fileprivate func statisticsTagNames(in scope: LearningScope) -> [String] {
+        scope.tagIDs.map { id in tags.first { $0.id == id }?.name ?? "削除済みタグ" }
+    }
+
     var statisticsScopeDescription: String {
-        let deck = decks.first { $0.id == statisticsScope.deckID }.map { $0.name + "（子デッキを含む）" } ?? "全デッキ"
+        let deck = statisticsScope.deckID.map { id in
+            decks.first { $0.id == id }.map { $0.name + "（子デッキを含む）" } ?? "削除済みデッキ"
+        } ?? "全デッキ"
         guard !statisticsScope.tagIDs.isEmpty else { return deck }
-        let names = tags.filter { statisticsScope.tagIDs.contains($0.id) }.map(\.name)
+        let names = statisticsTagNames(in: statisticsScope)
         return deck + " · " + names.joined(separator: "、") + "（すべてを含む）"
     }
 }
@@ -164,9 +170,10 @@ struct StatisticsScopeButton: View {
 
     private var title: String {
         let scope = store.statisticsScope
-        let deck = store.decks.first { $0.id == scope.deckID }?.shortName
+        let deck = scope.deckID.map { id in store.decks.first { $0.id == id }?.shortName ?? "削除済みデッキ" }
         if scope.tagIDs.isEmpty { return deck ?? "全デッキ" }
-        let tags = "タグ\(scope.tagIDs.count)件"
+        let missingTag = scope.tagIDs.contains { id in !store.tags.contains { $0.id == id } }
+        let tags = missingTag ? "削除済みタグあり" : "タグ\(scope.tagIDs.count)件"
         return deck.map { $0 + " · " + tags } ?? tags
     }
 
@@ -202,7 +209,7 @@ private struct StatisticsScopeSheet: View {
                     NavigationLink {
                         ContextualTagScopeSheet(store: store, scope: $draft)
                     } label: {
-                        let names = store.tags.filter { draft.tagIDs.contains($0.id) }.map(\.name)
+                        let names = store.statisticsTagNames(in: draft)
                         LabeledContent("タグ", value: names.isEmpty ? "すべて" : names.joined(separator: "、"))
                     }.accessibilityIdentifier("dashboardTags")
                     if draft != LearningScope() {
