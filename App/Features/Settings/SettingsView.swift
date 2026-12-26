@@ -37,8 +37,14 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("ウィジェット") {
-                    Text("ホーム画面の追加メニューから「暗記ノート」を選べます。全デッキの件数と進捗のみ共有し、問題文・答えは共有しません。更新の頻度や時刻はiOSが制御します。")
+                    Text("「今日の1枚」には問題文とデッキ名、「これからの復習」には問題文が表示されることがあります。進捗や連続日数の表示に問題文は含みません。答えはアプリで確認します。")
                         .font(.footnote)
+                    DisclosureGroup("このiPhoneで共有する情報") {
+                        Text("ウィジェットを追加していなくても、学習の進捗や復習予定を端末内の共有領域に保存します。候補があればカードID・デッキ名・問題文も保存します。画像問題は定型文を使い、画像と答えは共有しません。外部サーバーには送信しません。")
+                        Text("ホーム画面の追加メニューから「暗記ノート」を選べます。更新の頻度や時刻はiOSが管理します。")
+                    }
+                    .font(.subheadline)
+                    .accessibilityIdentifier("widgetSharingDetails")
                     Button("ウィジェットの更新をリクエスト") { requestWidgetRefresh() }
                         .accessibilityIdentifier("refreshWidget")
                     if let failure = store.widgetFailure {
