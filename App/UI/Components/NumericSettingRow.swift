@@ -26,6 +26,7 @@ struct NumericSettingRow: View {
     let unit: String
     let identifier: String
     var allowsDecimal = false
+    var commitsToDraft = false
     let save: (String) -> NumericSettingError?
     @State private var draft = ""
     @State private var error: String?
@@ -79,7 +80,7 @@ struct NumericSettingRow: View {
                 .onSubmit(commit)
                 .accessibilityLabel(title)
                 .accessibilityValue(draft + unit)
-                .accessibilityHint("編集可能。完了で保存、キャンセルや欄の移動で取り消します")
+                .accessibilityHint(commitsToDraft ? "完了で値を確定。デッキの保存で反映します" : "編集可能。完了で保存、キャンセルや欄の移動で取り消します")
                 .accessibilityIdentifier(identifier)
             if focused {
                 Button {
@@ -87,7 +88,7 @@ struct NumericSettingRow: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
-                        .frame(minWidth: 32, minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(title + "の入力を消去")

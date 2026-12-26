@@ -68,19 +68,8 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(Color("SecondaryText"))
                 } header: { Text("関連カード").foregroundStyle(Color("SecondaryText")) }.headerProminence(.increased)
                 Section {
-                    Slider(value: Binding(get: { store.settings.desiredRetention }, set: { value in
-                        update { $0.desiredRetention = value }
-                    }), in: 0.8...0.97, step: 0.01) {
-                        Text("目標保持率")
-                    }
-                    NumericSettingRow(title: "目標保持率", value: String(Int((store.settings.desiredRetention * 100).rounded())),
-                                      unit: "%", identifier: "desiredRetention") { text in
-                        guard let percent = NumericSettingsInput.integer(text, in: StudySettings.retentionPercentRange) else {
-                            return .invalid("80〜97の整数を入力してください。")
-                        }
-                        return store.updateSettings { $0.desiredRetention = Double(percent) / 100 } ? nil : .saveFailed
-                    }
-                    Text("変更は次の回答から適用されます。既存の復習予定は変わりません。")
+                    RetentionSettingControls(store: store)
+                    Text("復習間隔の目標です。変更は次の回答から適用され、既存の復習予定は変わりません。")
                         .font(.footnote).foregroundStyle(Color("SecondaryText"))
                     NavigationLink("FSRS個人最適化") { FSRSOptimizationView(store: store) }
                         .accessibilityIdentifier("openFSRSOptimization")
@@ -197,6 +186,69 @@ struct SettingsView: View {
     }
     private func update(_ edit: (inout StudySettings) -> Void) {
         store.updateSettings(edit)
+    }
+}
+
+private struct RetentionSettingControls: View {
+    let store: StudyStore
+    @FocusedValue(\.numericSettingEditing) private var editingNumber
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var preview: Int?
+    @State private var dragOrigin: Double?
+    @State private var cancelled = false
+
+    private var saved: Int { Int((store.settings.desiredRetention * 100).rounded()) }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            NumericSettingRow(title: "目標保持率", value: String(preview ?? saved), unit: "%", identifier: "desiredRetention") { text in
+                guard let percent = NumericSettingsInput.integer(text, in: StudySettings.retentionPercentRange) else {
+                    return .invalid("80〜97の整数を入力してください。")
+                }
+                return save(percent) ? nil : .saveFailed
+            }
+            .disabled(dragOrigin != nil)
+            Slider(value: Binding(
+                get: { Double(preview ?? saved) },
+                set: { if !cancelled { preview = Int($0.rounded()) } }
+            ), in: 80...97, step: 1, onEditingChanged: { editing in
+                if editing {
+                    cancelled = false
+                    dragOrigin = store.settings.desiredRetention
+                } else {
+                    let canCommit = !cancelled && dragOrigin == store.settings.desiredRetention && scenePhase == .active
+                    let final = preview
+                    preview = nil
+                    dragOrigin = nil
+                    cancelled = false
+                    if canCommit, let final { _ = save(final) }
+                }
+            }) { Text("目標保持率") }
+            .disabled(editingNumber == true)
+            .accessibilityIdentifier("desiredRetentionSlider")
+            .accessibilityValue("\(preview ?? saved)%")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: _ = save(min(StudySettings.retentionPercentRange.upperBound, saved + 1))
+                case .decrement: _ = save(max(StudySettings.retentionPercentRange.lowerBound, saved - 1))
+                @unknown default: break
+                }
+            }
+        }
+        .onChange(of: store.settings.desiredRetention) { _, _ in cancelDrag() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { cancelDrag() } }
+        .onDisappear { cancelDrag() }
+    }
+
+    private func cancelDrag() {
+        if dragOrigin != nil { cancelled = true }
+        dragOrigin = nil
+        preview = nil
+    }
+
+    private func save(_ percent: Int) -> Bool {
+        guard percent != saved else { return true }
+        return store.updateSettings { $0.desiredRetention = Double(percent) / 100 }
     }
 }
 

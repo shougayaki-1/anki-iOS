@@ -86,7 +86,8 @@ struct DeckEditorView: View {
     @State private var name = ""
     @State private var loaded = false
     @State private var learning: DeckLearningOverride?
-    @State private var effectiveRetention = 90
+    @FocusedValue(\.numericSettingEditing) private var editingNumber
+    @State private var effectiveRetention = ""
     @State private var effectiveLimit = ""
     @State private var parentID: UUID?
     @State private var destination: UUID?
@@ -116,15 +117,35 @@ struct DeckEditorView: View {
                 Section("学習設定") {
                     Toggle("新規上限を指定", isOn: Binding(get: { learning?.newLimit != nil }, set: { learning?.newLimit = $0 ? 20 : nil }))
                     if let value = learning?.newLimit {
-                        Stepper("新規上限：\(value)枚／日", value: Binding(get: { learning?.newLimit ?? 20 }, set: { learning?.newLimit = $0 }), in: 0...500)
+                        NumericSettingRow(title: "1日の新規上限", value: String(value), unit: "枚", identifier: "deckNewLimit", commitsToDraft: true) { text in
+                            guard let limit = NumericSettingsInput.integer(text, in: StudySettings.newLimitRange) else {
+                                return .invalid("0〜500の整数を入力してください。")
+                            }
+                            learning?.newLimit = limit
+                            return nil
+                        }
+                    } else {
+                        Text("デッキ独自の上限なし").font(.footnote).foregroundStyle(.secondary)
                     }
                     Toggle("目標保持率を指定", isOn: Binding(get: { learning?.retention != nil }, set: { learning?.retention = $0 ? 0.9 : nil }))
                     if let value = learning?.retention {
-                        Stepper("目標保持率：\(Int((value * 100).rounded()))%", value: Binding(get: { Int(((learning?.retention ?? 0.9) * 100).rounded()) }, set: { learning?.retention = Double($0) / 100 }), in: 80...97)
+                        NumericSettingRow(title: "目標保持率", value: String(Int((value * 100).rounded())), unit: "%", identifier: "deckRetention", commitsToDraft: true) { text in
+                            guard let percent = NumericSettingsInput.integer(text, in: StudySettings.retentionPercentRange) else {
+                                return .invalid("80〜97の整数を入力してください。")
+                            }
+                            learning?.retention = Double(percent) / 100
+                            return nil
+                        }
+                    } else {
+                        Text("最も近い親の指定値、または全体設定を継承").font(.footnote).foregroundStyle(.secondary)
                     }
-                    Text("保存済みの実効保持率：\(effectiveRetention)%\n新規上限：\(effectiveLimit)")
+                    Text("数値は「完了」で確定し、デッキの「保存」で反映します。欄を移ると未確定の入力は取り消されます。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("未指定は親から継承します。新規学習は全体・親・このデッキの上限をすべて守ります。保持率は次の回答から適用し、既存の復習予定を変更しません。")
+                }
+                Section("保存済みの設定") {
+                    LabeledContent("新規上限", value: effectiveLimit)
+                    LabeledContent("目標保持率", value: effectiveRetention)
+                    Text("新規は全体・親・このデッキの枠をすべて使います。0枚では新規を出しません。保持率の変更は次の回答から適用し、既存の復習予定は変わりません。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section {
@@ -162,7 +183,10 @@ struct DeckEditorView: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("キャンセル") { dismiss() }.disabled(store.snapshotWorking).accessibilityIdentifier("cancelDeckEditor")
             }
-            ToolbarItem(placement: .confirmationAction) { Button("保存") { save() }.disabled(!loaded || store.snapshotWorking || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") { save() }
+                    .disabled(!loaded || editingNumber == true || store.snapshotWorking || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
         .task {
             guard !loaded else { return }
@@ -170,10 +194,20 @@ struct DeckEditorView: View {
                 if let id = deckID {
                     guard let deck = try store.repository.decks().first(where: { $0.id == id }) else { throw StudyError.missingRecord }
                     name = deck.name; parentID = deck.parentID; excluded = try store.repository.descendants(of: id)
-                    learning = try store.repository.options().deckLearning?.first { $0.deckID == id } ?? DeckLearningOverride(deckID: id)
-                    effectiveRetention = Int((try store.repository.deckRetention(id) * 100).rounded())
-                    let limits = try store.repository.deckLimits(id).values
-                    effectiveLimit = "全体\(store.settings.dailyNewLimit)枚" + (limits.min().map { "、デッキ\($0)枚（子孫共通）" } ?? "、全体設定を継承")
+                    let saved = try store.repository.options().deckLearning ?? []
+                    learning = saved.first { $0.deckID == id } ?? DeckLearningOverride(deckID: id)
+                    let ancestors = try store.repository.deckAncestors(id)
+                    let chain = ancestors.compactMap { ancestor in saved.first { $0.deckID == ancestor } }
+                    let decks = store.decks
+                    func source(_ entry: DeckLearningOverride) -> String {
+                        if entry.deckID == id { return "このデッキ" }
+                        return decks.first { $0.id == entry.deckID }?.name ?? "親デッキ"
+                    }
+                    let retention = chain.first { $0.retention != nil }
+                    let percent = Int(((retention?.retention ?? store.settings.desiredRetention) * 100).rounded())
+                    effectiveRetention = "\(percent)%（\(retention.map(source) ?? "全体")）"
+                    let limits = chain.compactMap { entry in entry.newLimit.map { "\(source(entry)) \($0)枚" } }
+                    effectiveLimit = (["全体 \(store.settings.dailyNewLimit)枚"] + limits).joined(separator: "\n")
                 } else if let initialParentID {
                     guard store.decks.contains(where: { $0.id == initialParentID }) else { throw StudyError.missingRecord }
                     parentID = initialParentID
@@ -190,6 +224,7 @@ struct DeckEditorView: View {
         } message: { Text(failure ?? store.failure ?? "") }
     }
     private func save() {
+        guard loaded, editingNumber != true, !store.snapshotWorking else { return }
         do {
             if let id = deckID {
                 try store.repository.moveDeck(id: id, name: name, parentID: parentID, learning: learning, now: store.clock())
