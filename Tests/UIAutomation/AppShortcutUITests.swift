@@ -50,7 +50,7 @@ final class AppShortcutUITests: XCTestCase {
     func testInterruptedSessionIsResumedInsteadOfOverwritten() {
         let id = UUID().uuidString
         let app = launch(["-study-test-hints"], storeID: id)
-        app.buttons["start-new"].tap()
+        app.buttons["startRecommended"].tap()
         let question = app.staticTexts["reviewQuestion"]
         XCTAssertTrue(question.waitForExistence(timeout: 10))
         let original = question.label
