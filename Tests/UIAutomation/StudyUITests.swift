@@ -101,7 +101,7 @@ final class StudyUITests: XCTestCase {
                 XCTAssertFalse(next.exists)
                 XCTAssertGreaterThanOrEqual(finish.frame.height, 56)
                 if scenario == "wait" { XCTAssertTrue(app.staticTexts["reviewNextShortDue"].exists) }
-                else { XCTAssertTrue(app.buttons["終了して新規上限を変更"].exists) }
+                else { XCTAssertTrue(app.buttons["reviewChangeNewLimit"].exists) }
             }
             app.terminate()
         }

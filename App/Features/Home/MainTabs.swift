@@ -386,7 +386,7 @@ struct SessionSettingsView: View {
                     }
                 }.accessibilityIdentifier("sessionResponseMode")
             } footer: {
-                Text("次の学習から適用します。中断中の学習には影響しません。並び替えは対応する英文カードだけが対象です。")
+                Text("ホームから新しく始める学習に適用します。再開と「続ける」では開始時の条件を引き継ぎます。並び替えは対応する英文カードだけが対象です。")
             }
             Section {
                 ForEach([10, 20, 30, 0], id: \.self) { count in

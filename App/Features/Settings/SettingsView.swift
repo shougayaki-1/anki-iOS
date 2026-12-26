@@ -415,7 +415,7 @@ struct StudySettingsView: View {
                 }
                 .accessibilityIdentifier("openSessionAnswerLimit")
             } footer: {
-                Text("回答形式と1回の上限は次に始める学習から適用します。中断中の入力と進捗は保持します。")
+                Text("回答形式と1回の上限は新しく始める学習から適用します。再開と「続ける」では開始時の条件を引き継ぎます。")
             }
             Section {
                 NumericSettingRow(title: "学習日切替", value: String(store.settings.dayStartHour), unit: "時", identifier: "dayStartHour") { text in
