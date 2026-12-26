@@ -32,9 +32,12 @@ struct SettingsView: View {
                     Button { backup = true } label: {
                         HStack {
                             row("データとバックアップ", "externaldrive", backupSummary, warning: store.snapshotFailure != nil)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                        }.foregroundStyle(.primary)
-                    }.accessibilityIdentifier("openBackup")
+                        }.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("openBackup")
                     NavigationLink(value: SettingsRoute.review) {
                         row("復習の詳細設定", "slider.horizontal.3", "目標保持率 \(Int((store.settings.desiredRetention * 100).rounded()))%")
                     }.accessibilityIdentifier("settingsReview")
