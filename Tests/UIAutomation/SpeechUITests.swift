@@ -151,7 +151,7 @@ extension SpeechUITests {
         app.launchArguments = ["-study-test-store", id, "-study-test-file-fixtures"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["openImport"].tap()
+        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         exchangeSelect("Deck-\(id)", app: app)
         let confirm = app.buttons["confirmDeckImport"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
@@ -177,7 +177,7 @@ extension SpeechUITests {
         XCTAssertTrue(app.buttons["confirmImageImport"].isHittable)
         XCTAssertEqual(app.buttons["confirmImageImport"].label, "取り込みを確定")
         app.buttons["closeImport"].tap()
-        XCTAssertTrue(app.buttons["openImport"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["libraryActions"].waitForExistence(timeout: 5))
     }
 
     func testDeckFilePreviewCancellationImportExportAndOfflineStudy() {
@@ -185,8 +185,7 @@ extension SpeechUITests {
         app.launchArguments = ["-study-test-store", id, "-study-test-file-fixtures"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["デッキ管理"].tap()
-        app.buttons["openManagerImport"].tap()
+        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         exchangeSelect("Deck-\(id)", app: app)
         exchangeScroll(app.buttons["confirmDeckImport"], app: app)
         exchangeScroll(app.buttons["cancelDeckPreview"], app: app); app.buttons["cancelDeckPreview"].tap()
@@ -211,12 +210,12 @@ extension SpeechUITests {
         XCTAssertFalse(app.buttons["confirmDeckImport"].isEnabled)
         exchangeScroll(app.buttons["cancelDeckPreview"], app: app); app.buttons["cancelDeckPreview"].tap()
         app.buttons["closeImport"].tap()
-        app.buttons["openDeckExchange"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openDeckExchange"].tap()
         for _ in 0..<5 { if app.buttons["exchangeDeckPicker"].isHittable { break }; app.swipeDown() }
         app.buttons["exchangeDeckPicker"].tap(); app.buttons["マイデッキ"].tap()
-        app.buttons["previewDeckExport"].tap()
-        exchangeScroll(app.buttons["exportDeckFile"], app: app)
-        exchangeScroll(app.buttons["exportDeckFile"], app: app); app.buttons["exportDeckFile"].tap()
+        XCTAssertTrue(app.buttons["saveDeckToFiles"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["exportDeckFile"].isHittable)
+        app.buttons["saveDeckToFiles"].tap()
         XCTAssertTrue(app.buttons["保存"].waitForExistence(timeout: 10))
         app.buttons["保存"].tap()
         XCTAssertTrue(app.staticTexts["deckExchangeResult"].waitForExistence(timeout: 10))
@@ -240,7 +239,7 @@ extension SpeechUITests {
         app.launchArguments = ["-study-test-store", id, "-study-test-file-fixtures"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["デッキ管理"].tap(); app.buttons["openManagerImport"].tap()
+        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         exchangeSelect("Anki-\(id)", app: app, identifier: "selectImportFile")
         exchangeScroll(app.staticTexts["ankiHistoryPolicy"], app: app)
         XCTAssertTrue(app.staticTexts["ankiHistoryPolicy"].label.contains("新規学習"))

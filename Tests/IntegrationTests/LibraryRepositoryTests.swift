@@ -1004,7 +1004,8 @@ extension LibraryRepositoryTests {
             return LibraryTreeRowView(row: row, store: store,
                 cardRow: LibraryCardRow(card: target, index: index, flag: flag),
                 isEditing: editing, hasSearch: searching, isSelected: selected,
-                isPartiallySelected: partial, savedExpansion: .constant(""), selection: .constant([]))
+                isPartiallySelected: partial, savedExpansion: .constant(""), selection: .constant([]),
+                deckSheet: .constant(nil), exportRequest: .constant(nil))
         }
         let original = noteView()
         XCTAssertEqual(original, noteView(), "Rebuilt input with the same presentation can skip body")
@@ -1019,17 +1020,19 @@ extension LibraryRepositoryTests {
         let replacement = LibraryCard(id: UUID(), noteID: card.noteID, deckID: deckID,
             variantKey: "reverse", isSuspended: false, createdAt: now)
         XCTAssertNotEqual(original, noteView(target: replacement), "Detail navigation must use the new representative card")
-        func deckView(name: String = "Deck", count: Int = 2, expanded: Bool = false) -> LibraryTreeRowView {
-            LibraryTreeRowView(row: LibraryTreeRow(deck: DeckTreeNode(id: deckID, name: name, children: []),
+        func deckView(name: String = "Deck", count: Int = 2, expanded: Bool = false, paused: Bool = false) -> LibraryTreeRowView {
+            LibraryTreeRowView(row: LibraryTreeRow(deck: DeckTreeNode(id: deckID, name: name, isDirectlyPaused: paused, children: []),
                 note: nil, depth: 0, cardCount: count, expanded: expanded, expandable: true),
                 store: store, cardRow: nil, isEditing: false, hasSearch: false,
                 isSelected: false, isPartiallySelected: false,
-                savedExpansion: .constant(""), selection: .constant([]))
+                savedExpansion: .constant(""), selection: .constant([]),
+                deckSheet: .constant(nil), exportRequest: .constant(nil))
         }
         XCTAssertEqual(deckView(), deckView())
         XCTAssertNotEqual(deckView(), deckView(name: "Renamed"))
         XCTAssertNotEqual(deckView(), deckView(count: 3))
         XCTAssertNotEqual(deckView(), deckView(expanded: true))
+        XCTAssertNotEqual(deckView(), deckView(paused: true))
     }
 
     func testLibraryActorProjectionPreservesScopeGroupingAndExpansion() async throws {

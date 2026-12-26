@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+enum LibraryDeckSheet: Identifiable {
+    case edit(UUID), create(parent: UUID?), importing(UUID?), exporting(UUID?)
+
+    var id: String {
+        switch self {
+        case .edit(let id): return "edit-\(id)"
+        case .create(let parent): return "create-\(parent?.uuidString ?? "root")"
+        case .importing(let id): return "import-\(id?.uuidString ?? "default")"
+        case .exporting(let id): return "export-\(id?.uuidString ?? "default")"
+        }
+    }
+}
+
 struct LibraryView: View {
     @Bindable var store: StudyStore
     @Binding var shortcutDeck: ShortcutDeckDestination?
@@ -10,9 +23,8 @@ struct LibraryView: View {
     @State private var showingPausedDecks = false
     @State private var adding = false
     @State private var ocr = false
-    @State private var importing = false
-    @State private var addingDeck = false
-    @State private var deckName = ""
+    @State private var deckSheet: LibraryDeckSheet?
+    @State private var exportRequest: DeckExportRequest?
     @State private var search = ""
     @State private var editMode = EditMode.inactive
     @State private var selection = Set<UUID>()
@@ -57,7 +69,7 @@ struct LibraryView: View {
                 .buttonStyle(PrimaryActionStyle())
                 .accessibilityIdentifier("emptyLibraryAdd")
                 if isFirstCard {
-                    Button("インポート") { selection.removeAll(); editMode = .inactive; importing = true }
+                    Button("インポート") { selection.removeAll(); editMode = .inactive; deckSheet = .importing(activeDeckFilter) }
                         .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("emptyLibraryImport")
                 }
             }
@@ -111,7 +123,8 @@ struct LibraryView: View {
                         isEditing: editMode.isEditing, hasSearch: hasSearch,
                         isSelected: row.note.map { $0.cardIDs.isSubset(of: selection) } ?? false,
                         isPartiallySelected: row.note.map { !selection.isDisjoint(with: $0.cardIDs) } ?? false,
-                        savedExpansion: $savedExpansion, selection: $selection)
+                        savedExpansion: $savedExpansion, selection: $selection,
+                        deckSheet: $deckSheet, exportRequest: $exportRequest)
                         .equatable()
                 }
     }
@@ -206,6 +219,12 @@ struct LibraryView: View {
                 } catch is CancellationError { }
                 catch { if !Task.isCancelled, wanted == request { libraryFailure = error.localizedDescription } }
             }
+            .onAppear {
+                if store.sessionStudyPaused || store.homeStudyPaused ||
+                    store.decks.contains(where: { $0.id == store.scope.deckID && $0.isEffectivelyStudyPaused }) {
+                    showingPausedDecks = true
+                }
+            }
             .environment(\.editMode, $editMode)
             .onChange(of: deckFilter) { _, _ in clearedDeckFilter = false; selection.removeAll(); editMode = .inactive }
             .onChange(of: search) { _, _ in selection.removeAll() }
@@ -243,21 +262,27 @@ struct LibraryView: View {
                             .accessibilityIdentifier("finishLibrarySelection")
                     }
                 } else {
-                    ToolbarItem(placement: .topBarLeading) { Button("デッキ管理") { addingDeck = true } }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("ライブラリ操作", systemImage: "ellipsis.circle") {
-                            Button("検索して置換", systemImage: "text.magnifyingglass") { replacing = true }
-                                .disabled(loading || libraryFailure != nil)
-                            Button("カードを選択", systemImage: "checkmark.circle") {
-                                selection.removeAll(); editMode = .active
-                            }.disabled(results.cardCount == 0 || loading || libraryFailure != nil).accessibilityIdentifier("selectLibraryCards")
+                            Button("新規デッキを作成", systemImage: "folder.badge.plus") { deckSheet = .create(parent: nil) }
+                                .accessibilityIdentifier("createLibraryDeck")
+                            Button("文字認識", systemImage: "text.viewfinder") { ocr = true }.accessibilityIdentifier("openOCR")
+                            Section {
+                                Button("ファイルを取り込む", systemImage: "square.and.arrow.down") {
+                                    deckSheet = .importing(activeDeckFilter)
+                                }.accessibilityIdentifier("openImport")
+                                Button("デッキを書き出す", systemImage: "square.and.arrow.up") {
+                                    deckSheet = .exporting(activeDeckFilter)
+                                }.disabled(store.decks.isEmpty).accessibilityIdentifier("openDeckExchange")
+                            }
+                            Section {
+                                Button("検索して置換", systemImage: "text.magnifyingglass") { replacing = true }
+                                    .disabled(loading || libraryFailure != nil)
+                                Button("カードを選択", systemImage: "checkmark.circle") {
+                                    selection.removeAll(); editMode = .active
+                                }.disabled(results.cardCount == 0 || loading || libraryFailure != nil).accessibilityIdentifier("selectLibraryCards")
+                            }
                         }.accessibilityIdentifier("libraryActions")
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("文字認識", systemImage: "text.viewfinder") { ocr = true }.accessibilityIdentifier("openOCR")
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("インポート", systemImage: "square.and.arrow.down") { importing = true }.accessibilityIdentifier("openImport")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("カード追加", systemImage: "plus") { adding = true }.keyboardShortcut("n", modifiers: .command).accessibilityIdentifier("addNote")
@@ -276,11 +301,28 @@ struct LibraryView: View {
                 TextReplacementView(store: store, resultIDs: results.cardIDs, selectedIDs: selection, initialDeckID: activeDeckFilter)
             }
             .sheet(isPresented: $adding) { NoteEditorView(store: store, item: nil, initialDeckID: activeDeckFilter) }
-            .sheet(isPresented: $addingDeck) { DeckManagerView(store: store) }
-            .sheet(isPresented: $importing) { ImportView(store: store, initialDeckID: activeDeckFilter) }
+            .sheet(item: $deckSheet) { destination in
+                switch destination {
+                case .edit(let id):
+                    NavigationStack { DeckEditorView(store: store, deckID: id) }
+                case .create(let parent):
+                    NavigationStack {
+                        DeckEditorView(store: store, deckID: nil, initialParentID: parent) {
+                            if let parent, !hasSearch {
+                                let expanded = LibraryTreeProjection.expandedIDs(savedExpansion)
+                                savedExpansion = LibraryTreeProjection.saveExpanded(expanded.union([parent]))
+                            }
+                        }
+                    }
+                case .importing(let id):
+                    ImportView(store: store, initialDeckID: id)
+                case .exporting(let id):
+                    DeckExchangeView(store: store, initialDeckID: id)
+                }
+            }
             .sheet(isPresented: $ocr) { OCRImportView(store: store) }
-
         }
+        .modifier(DeckExportPresentation(store: store, request: $exportRequest))
     }
 }
 
@@ -297,12 +339,15 @@ struct LibraryTreeRowView: View, Equatable {
     let isPartiallySelected: Bool
     @Binding var savedExpansion: String
     @Binding var selection: Set<UUID>
+    @Binding var deckSheet: LibraryDeckSheet?
+    @Binding var exportRequest: DeckExportRequest?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.row.id == rhs.row.id &&
         lhs.row.deck?.name == rhs.row.deck?.name &&
         lhs.row.deck?.isStudyPaused == rhs.row.deck?.isStudyPaused &&
+        lhs.row.deck?.isDirectlyPaused == rhs.row.deck?.isDirectlyPaused &&
         lhs.row.note?.card.id == rhs.row.note?.card.id &&
         lhs.row.note?.cardIDs == rhs.row.note?.cardIDs &&
         lhs.row.depth == rhs.row.depth && lhs.row.cardCount == rhs.row.cardCount &&
@@ -317,31 +362,20 @@ struct LibraryTreeRowView: View, Equatable {
         defer { PerformanceProbe.end(interval) }
         return VStack(alignment: .leading, spacing: 0) {
             if let deck = row.deck {
-                Button {
-                    guard row.expandable, !hasSearch else { return }
-                    var expanded = LibraryTreeProjection.expandedIDs(savedExpansion)
-                    if !expanded.insert(deck.id).inserted { expanded.remove(deck.id) }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                        savedExpansion = LibraryTreeProjection.saveExpanded(expanded)
+                HStack(spacing: 2) {
+                    if isEditing {
+                        disclosure(deck)
+                    } else {
+                        disclosure(deck).contextMenu { deckActions(deck) }
+                        Menu { deckActions(deck) } label: {
+                            Image(systemName: "ellipsis")
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("\(deck.name)の操作")
+                        .accessibilityIdentifier("libraryDeckMenu-\(deck.id.uuidString)")
                     }
-                    store.haptics.play(.reveal, mode: store.settings.hapticsMode)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: row.expandable ? (row.expanded ? "chevron.down" : "chevron.right") : "minus")
-                            .font(.caption).frame(width: 12).accessibilityHidden(true)
-                        Image(systemName: row.expanded ? "folder.fill" : "folder").foregroundStyle(.secondary).accessibilityHidden(true)
-                        Text(deck.name + (deck.isStudyPaused ? "・休止中" : "")).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        Text(row.cardCount == 0 ? "空" : "\(row.cardCount)枚").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(.leading, CGFloat(min(row.depth, 5)) * 12)
-                    .frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("階層\(row.depth + 1)、\(deck.name)、配下\(row.cardCount)枚")
-                .accessibilityValue(row.expandable ? (row.expanded ? "展開中" : "折り畳み中") : "空のデッキ")
-                .accessibilityHint(row.expandable ? (row.expanded ? "折り畳む" : "展開する") : "")
-                .accessibilityIdentifier("libraryDeck-\(deck.id.uuidString)")
             } else if let note = row.note {
                 if isEditing {
                     Button {
@@ -362,6 +396,62 @@ struct LibraryTreeRowView: View, Equatable {
                     }.padding(.leading, CGFloat(min(row.depth, 5)) * 12)
                 }
             }
+        }
+    }
+
+    private func disclosure(_ deck: DeckTreeNode) -> some View {
+        Button {
+            guard row.expandable, !hasSearch else { return }
+            var expanded = LibraryTreeProjection.expandedIDs(savedExpansion)
+            if !expanded.insert(deck.id).inserted { expanded.remove(deck.id) }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                savedExpansion = LibraryTreeProjection.saveExpanded(expanded)
+            }
+            store.haptics.play(.reveal, mode: store.settings.hapticsMode)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: row.expandable ? (row.expanded ? "chevron.down" : "chevron.right") : "minus")
+                    .font(.caption).frame(width: 12).accessibilityHidden(true)
+                Image(systemName: row.expanded ? "folder.fill" : "folder").foregroundStyle(.secondary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(deck.name).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    if deck.isStudyPaused {
+                        Text(deck.isDirectlyPaused ? "休止中" : "親デッキが休止中").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if row.depth >= 6 {
+                        Text("第\(row.depth + 1)階層").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                Text(row.cardCount == 0 ? "空" : "\(row.cardCount)枚").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            .padding(.leading, CGFloat(min(row.depth, 5)) * 12)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("階層\(row.depth + 1)、\(deck.name)、配下\(row.cardCount)枚")
+        .accessibilityValue(row.expandable ? (row.expanded ? "展開中" : "折り畳み中") : "空のデッキ")
+        .accessibilityHint(row.expandable ? (row.expanded ? "折り畳む" : "展開する") : "")
+        .accessibilityIdentifier("libraryDeck-\(deck.id.uuidString)")
+    }
+
+    @ViewBuilder private func deckActions(_ deck: DeckTreeNode) -> some View {
+        Button("デッキを編集", systemImage: "pencil") { deckSheet = .edit(deck.id) }
+            .accessibilityIdentifier("deckEdit-\(deck.id.uuidString)")
+        Button("子デッキを追加", systemImage: "folder.badge.plus") { deckSheet = .create(parent: deck.id) }
+        if deck.isStudyPaused && !deck.isDirectlyPaused {
+            Text("再開するには親デッキの休止を解除してください。")
+        }
+        Button(deck.isDirectlyPaused ? "学習を再開" : (deck.isStudyPaused ? "このデッキも休止" : "学習を休止"),
+               systemImage: deck.isDirectlyPaused ? "play.circle" : "pause.circle") {
+            store.toggleStudyPaused(deck.id)
+        }
+        Section {
+            Button("このデッキに取り込む", systemImage: "square.and.arrow.down") { deckSheet = .importing(deck.id) }
+            Button("このデッキを書き出す", systemImage: "square.and.arrow.up") {
+                guard exportRequest == nil else { return }
+                exportRequest = DeckExportRequest(rootID: deck.id, store: store)
+            }.accessibilityIdentifier("quickDeckExport-\(deck.id.uuidString)")
         }
     }
 }
@@ -689,7 +779,7 @@ private struct WeakPracticeView: View {
                     Text("練習のみ・復習予定と学習履歴は変更しません")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let item = session.current, store.decks.first(where: { $0.id == item.deckID })?.isEffectivelyStudyPaused == true {
-                        Text("このデッキは学習を休止しています。下書きは保持しています。デッキ管理で再開してください。")
+                        Text("このデッキは学習を休止しています。下書きは保持しています。ライブラリのデッキ行の「…」から再開してください。")
                     } else if let item = session.current {
                         Text("\(session.index + 1)／\(session.cards.count)枚")
                         Text(item.content.question).font(.title2).accessibilityIdentifier("weakPracticeQuestion")

@@ -214,7 +214,7 @@ struct ExamPlanReport: Sendable {
             return result
         }
         if result.total == 0 { result.notice = "対象カードがありません。範囲とホームのフィルターを確認してください。"; return result }
-        if result.total == result.pausedCards { result.notice = "対象デッキは休止中です。デッキ管理で明示的に再開してください。"; return result }
+        if result.total == result.pausedCards { result.notice = "対象デッキは休止中です。ライブラリのデッキ行の「…」から再開してください。"; return result }
         // Include the exam calendar day, ending at midnight, never at its FSRS due date.
         let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: plan.date(calendar: calendar)!))!
         var interval = studyDay.interval(containing: now), count = 0

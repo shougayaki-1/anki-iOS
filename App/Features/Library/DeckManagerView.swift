@@ -5,6 +5,7 @@ struct DeckTreeNode: Identifiable {
     let id: UUID
     let name: String
     var isStudyPaused = false
+    var isDirectlyPaused = false
     let children: [DeckTreeNode]
 }
 
@@ -32,7 +33,8 @@ enum DeckTreeBuilder {
             seen.insert(deck.id)
             let chain = ancestors.union([deck.id])
             return DeckTreeNode(id: deck.id, name: deck.shortName,
-                                isStudyPaused: deck.isEffectivelyStudyPaused, children: (byParent[deck.id] ?? []).compactMap { build($0, ancestors: chain) })
+                                isStudyPaused: deck.isEffectivelyStudyPaused, isDirectlyPaused: deck.isStudyPaused,
+                                children: (byParent[deck.id] ?? []).compactMap { build($0, ancestors: chain) })
         }
 
         let topLevel = sorted.filter { $0.parentID == nil || $0.parentID.map { byID[$0] == nil } == true }
@@ -75,112 +77,14 @@ enum DeckTreeBuilder {
     }
 }
 
-struct DeckManagerView: View {
-    @Bindable var store: StudyStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var adding = false
-    @State private var addingParentID: UUID?
-    @State private var expanded = Set<UUID>()
-    @State private var importing = false
-    @State private var importDeckID: UUID?
-
-    private var visibleRows: [DeckTreeRow] {
-        DeckTreeBuilder.visibleRows(roots: DeckTreeBuilder.roots(from: store.decks), expanded: expanded)
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if let notice = store.noteSaveNotice { Text(notice.message).font(.footnote) }
-                Button("ファイルを取り込む") { importDeckID = nil; importing = true }.accessibilityIdentifier("openManagerImport")
-                NavigationLink("デッキファイルを書き出す") { DeckExchangeView(store: store) }.accessibilityIdentifier("openDeckExchange")
-                ForEach(visibleRows) { row in
-                    let deck = store.decks.first(where: { $0.id == row.id })
-                    HStack(spacing: 4) {
-                        if row.hasChildren {
-                            Button {
-                                if expanded.contains(row.id) { expanded.remove(row.id) }
-                                else { expanded.insert(row.id) }
-                            } label: {
-                                Image(systemName: expanded.contains(row.id) ? "chevron.down" : "chevron.right")
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(row.path)を\(expanded.contains(row.id) ? "折りたたむ" : "展開する")")
-                            .accessibilityIdentifier("deckDisclosure-\(row.id.uuidString)")
-                        } else {
-                            Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
-                        }
-                        NavigationLink {
-                            DeckEditorView(store: store, deckID: row.id)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(row.name, systemImage: "folder")
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if deck?.isEffectivelyStudyPaused == true {
-                                    Text("休止中").font(.caption).foregroundStyle(.secondary)
-                                }
-                                // Keep names readable on narrow screens without hiding
-                                // levels once visual indentation reaches its width budget.
-                                if row.depth >= 6 {
-                                    Text("第\(row.depth + 1)階層")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .accessibilityLabel("\(row.path)を編集")
-                        .accessibilityValue("第\(row.depth + 1)階層")
-                        .accessibilityIdentifier("deckEdit-\(row.id.uuidString)")
-                    }
-                    .padding(.leading, CGFloat(min(row.depth, 6)) * 14)
-                    .contextMenu {
-                        if let deck = store.decks.first(where: { $0.id == row.id }) {
-                            Button(deck.isStudyPaused ? "学習を再開" : "学習を休止", systemImage: deck.isStudyPaused ? "play.circle" : "pause.circle") { store.toggleStudyPaused(row.id) }
-                        }
-                        Button("ファイルを取り込む", systemImage: "square.and.arrow.down") {
-                            importDeckID = row.id; importing = true
-                        }
-                        Button("子デッキを追加", systemImage: "folder.badge.plus") {
-                            addingParentID = row.id
-                            adding = true
-                        }
-                    }
-                }
-            }
-            .alert("処理結果", isPresented: Binding(get: { store.failure != nil }, set: { if !$0 { store.failure = nil } })) { Button("閉じる", role: .cancel) { store.failure = nil } } message: { Text(store.failure ?? "") }
-            .navigationTitle("デッキ管理")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("デッキ追加", systemImage: "plus") {
-                        addingParentID = nil
-                        adding = true
-                    }
-                }
-            }
-            .sheet(isPresented: $importing) { ImportView(store: store, initialDeckID: importDeckID) }
-            .sheet(isPresented: $adding, onDismiss: {
-                if let parent = addingParentID { expanded.insert(parent) }
-                addingParentID = nil
-            }) {
-                NavigationStack {
-                    DeckEditorView(store: store, deckID: nil, initialParentID: addingParentID)
-                }
-            }
-            .onChange(of: Set(store.decks.map(\.id))) { _, validIDs in
-                expanded.formIntersection(validIDs)
-            }
-        }
-    }
-}
-
 struct DeckEditorView: View {
     @Bindable var store: StudyStore
     let deckID: UUID?
     var initialParentID: UUID? = nil
+    var onSave: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var loaded = false
     @State private var learning: DeckLearningOverride?
     @State private var effectiveRetention = 90
     @State private var effectiveLimit = ""
@@ -255,24 +159,26 @@ struct DeckEditorView: View {
         .navigationBarBackButtonHidden(store.snapshotWorking)
         .navigationTitle(deckID == nil ? "デッキ追加" : "デッキ編集")
         .toolbar {
-            if deckID == nil {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("キャンセル") { dismiss() }.accessibilityIdentifier("cancelDeckEditor")
-                }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("キャンセル") { dismiss() }.disabled(store.snapshotWorking).accessibilityIdentifier("cancelDeckEditor")
             }
-            ToolbarItem(placement: .confirmationAction) { Button("保存") { save() }.disabled(store.snapshotWorking || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+            ToolbarItem(placement: .confirmationAction) { Button("保存") { save() }.disabled(!loaded || store.snapshotWorking || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         }
         .task {
+            guard !loaded else { return }
             do {
-                if let id = deckID, let deck = try store.repository.decks().first(where: { $0.id == id }) {
+                if let id = deckID {
+                    guard let deck = try store.repository.decks().first(where: { $0.id == id }) else { throw StudyError.missingRecord }
                     name = deck.name; parentID = deck.parentID; excluded = try store.repository.descendants(of: id)
                     learning = try store.repository.options().deckLearning?.first { $0.deckID == id } ?? DeckLearningOverride(deckID: id)
                     effectiveRetention = Int((try store.repository.deckRetention(id) * 100).rounded())
                     let limits = try store.repository.deckLimits(id).values
                     effectiveLimit = "全体\(store.settings.dailyNewLimit)枚" + (limits.min().map { "、デッキ\($0)枚（子孫共通）" } ?? "、全体設定を継承")
-                } else if deckID == nil, let initialParentID, store.decks.contains(where: { $0.id == initialParentID }) {
+                } else if let initialParentID {
+                    guard store.decks.contains(where: { $0.id == initialParentID }) else { throw StudyError.missingRecord }
                     parentID = initialParentID
                 }
+                loaded = true
             } catch { failure = error.localizedDescription }
         }
         .confirmationDialog("デッキと子孫を削除しますか？", isPresented: $deleting, titleVisibility: .visible) {
@@ -289,7 +195,9 @@ struct DeckEditorView: View {
                 try store.repository.moveDeck(id: id, name: name, parentID: parentID, learning: learning, now: store.clock())
             }
             else { try store.repository.createDeck(name: name, parentID: parentID, now: store.clock()) }
-            try store.reload(); dismiss()
+            do { try store.reload(); onSave?() }
+            catch { store.failure = "デッキは保存済みですが、画面更新に失敗しました。再登録は不要です。\n" + error.localizedDescription }
+            dismiss()
         } catch { failure = error.localizedDescription }
     }
     private func remove(move: UUID?) {
@@ -571,7 +479,7 @@ struct DeckSelectionSheet: View {
                     }
                     if rows.isEmpty {
                         ContentUnavailableView(search.isEmpty ? "デッキがありません" : "該当するデッキがありません",
-                                               systemImage: "folder", description: Text("検索条件やデッキ管理を確認してください。"))
+                                               systemImage: "folder", description: Text("検索条件やライブラリのデッキを確認してください。"))
                     }
                     ForEach(rows) { row in
                         HStack(spacing: 4) {

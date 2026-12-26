@@ -109,7 +109,7 @@ final class OrderingUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["openImport"].tap()
+        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         let text = app.textViews["importText"]
         XCTAssertTrue(text.waitForExistence(timeout: 5)); text.tap()
         text.typeText("question,answer,responseMode,hint\nCSV ordering,I walk to school every day.,ordering,Think of walk")

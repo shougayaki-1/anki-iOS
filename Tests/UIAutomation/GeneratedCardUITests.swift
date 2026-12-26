@@ -202,7 +202,7 @@ final class GeneratedCardUITests: XCTestCase {
     }
     func testPhotoOCRCorrectionPreviewImportAndLearn() throws {
         let app = launch()
-        app.buttons["openOCR"].tap(); app.buttons["pickPhoto"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openOCR"].tap(); app.buttons["pickPhoto"].tap()
         guard selectTestPhoto(app) else { throw XCTSkip("写真ライブラリにテスト用画像がないため、写真を選ばず終了しました。") }
         let text = app.textViews["ocrText"]
         XCTAssertTrue(text.waitForExistence(timeout: 15))
@@ -220,7 +220,7 @@ final class GeneratedCardUITests: XCTestCase {
             return false
         }
         let app = launch()
-        app.buttons["openOCR"].tap(); app.buttons["撮影"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openOCR"].tap(); app.buttons["撮影"].tap()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         let shutter = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@ OR label == %@", "PhotoCapture", "写真を撮影", "Take Picture")).firstMatch
         XCTAssertTrue(shutter.waitForExistence(timeout: 15))

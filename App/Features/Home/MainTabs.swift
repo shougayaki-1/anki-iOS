@@ -241,7 +241,6 @@ struct HomeView: View {
     @State private var adding = false
     @State private var showingHelp = false
     @State private var editingSessionAnswerLimit = false
-    @State private var managingPausedDecks = false
     @Environment(\.scenePhase) private var scenePhase
 
     private func start(_ mode: StudyMode) {
@@ -297,7 +296,7 @@ struct HomeView: View {
                         Label("このデッキは学習を休止しています", systemImage: "pause.circle")
                         Text("データと回答下書きは保持しています。親デッキが休止中の場合は親を再開してください。")
                             .font(.footnote).foregroundStyle(.secondary)
-                        Button("デッキ管理で学習を再開") { managingPausedDecks = true }
+                        Button("ライブラリで学習を再開") { store.selectedTab = 1 }
                     }
 
                     Button { editingSessionAnswerLimit = true } label: {
@@ -314,7 +313,6 @@ struct HomeView: View {
                     .accessibilityHint("次の学習セッションの回答形式と回答数を選びます")
                 }
             }
-            .sheet(isPresented: $managingPausedDecks) { DeckManagerView(store: store) }
             .navigationTitle("ホーム")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
