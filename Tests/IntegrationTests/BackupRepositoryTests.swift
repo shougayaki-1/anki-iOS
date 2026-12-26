@@ -724,7 +724,11 @@ extension BackupRepositoryTests {
         let store = try StudyStore(container: PersistenceController.makeStudyContainer(inMemory: true), clock: { self.now },
             mediaStore: MediaStore(root: root.appendingPathComponent("destination/Media")), storageLocation: location)
         try store.repository.createNote(NoteInput(deckID: store.repository.decks()[0].id, question: "Before", answer: "Old"), now: now)
-        let result = try store.restoreBackup(backup)
+        let original = try BackupData.capture(store.repository).canonical()
+        let result = try await store.restoreWithRestorePoint(backup)
+        let point = try XCTUnwrap(store.snapshots.first)
+        XCTAssertEqual(point.kind, .beforeChange)
+        XCTAssertEqual(try store.localSnapshots.read(point).data.canonical(), original)
         XCTAssertNil(result.warning); XCTAssertNil(store.failure)
         let summary = try XCTUnwrap(result.summary)
         XCTAssertEqual(summary.decks, try store.repository.decks().count)
@@ -907,16 +911,48 @@ extension BackupRepositoryTests {
         let store = try StudyStore(container: PersistenceController.makeStudyContainer(inMemory: true), clock: { self.now }, mediaStore: media, storageLocation: location)
         try populate(store.repository)
         let before = try BackupData.capture(store.repository).canonical()
+        let candidate = try BackupArchive.decode(await BackupService.export(repository: store.repository, now: now, appVersion: "test"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data("not a directory".utf8).write(to: store.localSnapshots.root)
         var mutated = false
         do {
-            try await store.createRestorePoint("完全復元の直前")
+            _ = try await store.restoreWithRestorePoint(candidate)
             mutated = true
         } catch {}
         XCTAssertFalse(mutated)
         XCTAssertFalse(store.snapshotWorking)
+        XCTAssertNotNil(store.snapshotFailure)
         XCTAssertEqual(try BackupData.capture(store.repository).canonical(), before)
+    }
+
+    func testSnapshotWarningsDistinguishDisabledUnreadableAndCorruptGenerations() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try StudyStore(container: PersistenceController.makeStudyContainer(inMemory: true),
+            clock: { self.now }, mediaStore: MediaStore(root: root.appendingPathComponent("Media")),
+            storageLocation: StudyStorageLocation(canonicalStore: root.appendingPathComponent("Study.store")))
+        XCTAssertTrue(store.snapshots.isEmpty)
+        XCTAssertNil(store.snapshotFailure)
+        store.setSnapshotPolicy(SnapshotPolicy(enabled: false))
+        try await store.createSnapshot(kind: .manual, reason: "確認")
+        XCTAssertFalse(store.snapshotPolicy.enabled)
+        let entry = try XCTUnwrap(store.snapshots.first)
+        let manager = store.localSnapshots
+        let policy = manager.root.appendingPathComponent("policy.json")
+        try Data("broken".utf8).write(to: policy)
+        store.refreshSnapshots()
+        XCTAssertNotNil(store.snapshotPolicyFailure)
+        _ = try await store.readSnapshot(entry)
+        XCTAssertNotNil(store.snapshotFailure)
+        try manager.savePolicy(SnapshotPolicy(enabled: false))
+        store.refreshSnapshots()
+        XCTAssertNil(store.snapshotFailure)
+        try Data("corrupt".utf8).write(to: manager.archiveURL(entry.id))
+        do { _ = try await store.readSnapshot(entry); XCTFail("破損を検出する") } catch {}
+        store.refreshSnapshots()
+        XCTAssertNotNil(store.snapshotFailure)
+        XCTAssertTrue(store.snapshotValidationFailed(entry))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manager.archiveURL(entry.id).path))
     }
 }
 
