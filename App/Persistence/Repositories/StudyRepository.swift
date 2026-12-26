@@ -1080,7 +1080,7 @@ final class StudyRepository {
         if let progress = sessionCount, progress.isComplete {
             let title = fixedReviewSet ? "今回の\(progress.limit)枚を完了しました" : "上限の\(progress.limit)回答に達しました"
             return ReviewEmptyState(reason: .complete, title: title,
-                                    message: "今回の対象への回答を終えました。復習予定は保存されています。短期復習は期限到来後の次の学習で出題されます。")
+                                    message: "復習予定は保存されています。")
         }
         if fixedReviewSet {
             return ReviewEmptyState(reason: .complete, title: "今回はここまで",

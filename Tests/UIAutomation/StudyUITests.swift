@@ -67,6 +67,7 @@ final class StudyUITests: XCTestCase {
             let start = app.buttons["startRecommended"]
             XCTAssertTrue(start.waitForExistence(timeout: 15))
             XCTAssertTrue(start.label.contains("まず復習\(count)枚"))
+            if scenario == "continue" { attach(app, "Issue250-home") }
             start.tap()
             for _ in 0..<count {
                 XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
