@@ -447,6 +447,9 @@ final class StudyUITests: XCTestCase {
         let q = app.descendants(matching: .any)["questionInput"]
         scrollTo(q, app: app)
         XCTAssertTrue(q.waitForExistence(timeout: 5)); q.tap(); q.typeText(question)
+        // The keyboard toolbar and the fixed save button can cover the answer field.
+        let done = app.buttons["完了"].firstMatch
+        if done.isHittable { done.tap() }
         let a = app.descendants(matching: .any)["answerInput"]
         scrollTo(a, app: app)
         a.tap(); a.typeText(answer)
