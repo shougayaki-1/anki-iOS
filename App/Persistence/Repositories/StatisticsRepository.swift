@@ -314,6 +314,18 @@ extension StudyRepository {
     }
 }
 
+/// The prompt owns value IDs only. Never keep live SwiftData rows across a user decision.
+struct TypedAnswerPolicyPreview {
+    fileprivate let previous: TypedAnswerPolicy
+    let proposed: TypedAnswerPolicy
+    fileprivate let expiredIDs: Set<UUID>
+    var count: Int { expiredIDs.count }
+}
+
+struct TypedAnswerPolicyChanged: LocalizedError {
+    var errorDescription: String? { "保存設定または削除対象が変わりました。保存期間を選び直してください。" }
+}
+
 extension StudyRepository {
     func savedTypedAnswerModels() throws -> [SavedTypedAnswer] {
         try context.fetch(FetchDescriptor<SavedTypedAnswer>(sortBy: [SortDescriptor(\.reviewedAt, order: .reverse)]))
@@ -322,14 +334,17 @@ extension StudyRepository {
         try pruneTypedAnswers(now: now)
         return try savedTypedAnswerModels().map { try JSONDecoder().decode(TypedAnswerRecord.self, from: $0.payload) }
     }
+    private func expiredTypedAnswers(days: Int, now: Date) throws -> [SavedTypedAnswer] {
+        guard TypedAnswerPolicy.supportedDays.contains(days) else { throw StudyError.invalidContent }
+        guard days > 0 else { return [] }
+        let cutoff = now.addingTimeInterval(-Double(days) * 86400)
+        var fetch = FetchDescriptor<SavedTypedAnswer>(predicate: #Predicate { $0.reviewedAt < cutoff })
+        fetch.propertiesToFetch = [\.id]
+        return try context.fetch(fetch)
+    }
     func pruneTypedAnswersInTransaction(now: Date) throws {
         guard let policy = try options().typedAnswerPolicy else { return }
-        let days = policy.retentionDays
-        guard TypedAnswerPolicy.supportedDays.contains(days) else { throw StudyError.invalidContent }
-        guard days > 0 else { return }
-        let cutoff = now.addingTimeInterval(-Double(days) * 86400)
-        let expired = try context.fetch(FetchDescriptor<SavedTypedAnswer>(predicate: #Predicate { $0.reviewedAt < cutoff }))
-        for row in expired { context.delete(row) }
+        for row in try expiredTypedAnswers(days: policy.retentionDays, now: now) { context.delete(row) }
     }
     func pruneTypedAnswers(now: Date) throws {
         guard let policy = try options().typedAnswerPolicy else { return }
@@ -339,13 +354,33 @@ extension StudyRepository {
         let count = try context.fetchCount(FetchDescriptor<SavedTypedAnswer>(predicate: #Predicate { $0.reviewedAt < cutoff }))
         if count > 0 { try transaction { try pruneTypedAnswersInTransaction(now: now) } }
     }
-    func updateTypedAnswerPolicy(_ policy: TypedAnswerPolicy, now: Date) throws {
-        guard TypedAnswerPolicy.supportedDays.contains(policy.retentionDays) else { throw StudyError.invalidContent }
+    private func expiringAnswers(from previous: TypedAnswerPolicy, to proposed: TypedAnswerPolicy, now: Date) throws -> [SavedTypedAnswer] {
+        let days = proposed.retentionDays
+        guard TypedAnswerPolicy.supportedDays.contains(days),
+              TypedAnswerPolicy.supportedDays.contains(previous.retentionDays) else { throw StudyError.invalidContent }
+        // Zero means unlimited. Changing capture or extending retention isn't a request to delete.
+        guard days > 0, previous.retentionDays == 0 || days < previous.retentionDays else { return [] }
+        return try expiredTypedAnswers(days: days, now: now)
+    }
+    func previewTypedAnswerPolicy(from previous: TypedAnswerPolicy, to proposed: TypedAnswerPolicy, now: Date) throws -> TypedAnswerPolicyPreview {
+        guard try (options().typedAnswerPolicy ?? TypedAnswerPolicy()) == previous else { throw TypedAnswerPolicyChanged() }
+        let rows = try expiringAnswers(from: previous, to: proposed, now: now)
+        return TypedAnswerPolicyPreview(previous: previous, proposed: proposed, expiredIDs: Set(rows.map(\.id)))
+    }
+    func updateTypedAnswerPolicy(_ policy: TypedAnswerPolicy, now: Date, confirming preview: TypedAnswerPolicyPreview? = nil) throws {
         try transaction {
-            var value = try options(); value.typedAnswerPolicy = policy
-            if let row = try context.fetch(FetchDescriptor<ExtraPreferences>()).first { row.payload = try JSONEncoder().encode(value) }
-            else { context.insert(try ExtraPreferences(options: value)) }
-            try pruneTypedAnswersInTransaction(now: now)
+            var value = try options()
+            let previous = value.typedAnswerPolicy ?? TypedAnswerPolicy()
+            let rows = try expiringAnswers(from: previous, to: policy, now: now)
+            if let preview {
+                guard preview.previous == previous, preview.proposed == policy,
+                      preview.expiredIDs == Set(rows.map(\.id)) else { throw TypedAnswerPolicyChanged() }
+            } else if !rows.isEmpty {
+                throw TypedAnswerPolicyChanged()
+            }
+            value.typedAnswerPolicy = policy
+            try writeOptionsInTransaction(value)
+            for row in rows { context.delete(row) }
         }
     }
     func deleteTypedAnswers(ids: Set<UUID>? = nil) throws {

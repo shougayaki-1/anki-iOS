@@ -234,44 +234,81 @@ struct StatisticsDetailsView: View {
 
 struct TypedAnswerSettingsView: View {
     @Bindable var store: StudyStore
-    @State private var policy = TypedAnswerPolicy()
+    var fromHistory = false
+    @State private var policy: TypedAnswerPolicy?
     @State private var failure: String?
     @State private var confirming = false
+    @State private var pending: TypedAnswerPolicyPreview?
+
     var body: some View {
         Form {
-            Section("タイピング回答の保存") {
-                Toggle("評価時の回答本文を保存", isOn: Binding(get: { policy.enabled }, set: { value in save { $0.enabled = value } }))
-                    .accessibilityIdentifier("typedAnswerSaveToggle")
-                Picker("保存期間", selection: Binding(get: { policy.retentionDays }, set: { value in save { $0.retentionDays = value } })) {
-                    Text("7日").tag(7); Text("30日").tag(30); Text("90日").tag(90); Text("手動削除まで").tag(0)
-                }.accessibilityIdentifier("typedAnswerRetention")
-                Text("初期値はOFFです。ONの間に文字入力方式で自己評価した回答だけを、問題・模範解答・評価・時刻と一緒に保存します。AI採点は行いません。")
-                Text("端末内のみで保存し、外部送信しません。完全バックアップには回答本文も含まれます。通常のライブラリ検索には含めません。")
-                Text("期間を過ぎた回答は起動・評価・履歴表示・バックアップ時に削除します。期間を短くすると古い回答を削除します。OFFにしても保存済みの回答は期間まで残ります。")
+            if let policy {
+                Section {
+                    Toggle("評価時の回答本文を保存", isOn: Binding(get: { policy.enabled }, set: { value in propose { $0.enabled = value } }))
+                        .accessibilityIdentifier("typedAnswerSaveToggle")
+                    Picker("保存期間", selection: Binding(get: { policy.retentionDays }, set: { value in propose { $0.retentionDays = value } })) {
+                        Text("7日").tag(7); Text("30日").tag(30); Text("90日").tag(90); Text("手動削除まで").tag(0)
+                    }.accessibilityIdentifier("typedAnswerRetention")
+                } header: { Text("タイピング回答の保存") } footer: {
+                    Text("オフにしても保存済みの本文は残ります。期限を過ぎた本文は起動・評価・履歴表示・バックアップ時に削除します。")
+                }
+            } else {
+                Button("保存設定を再読み込み", action: loadPolicy)
             }
             Section {
-                NavigationLink("保存したタイピング回答") { TypedAnswerHistoryView(store: store) }
+                if !fromHistory {
+                    NavigationLink("保存したタイピング回答") { TypedAnswerHistoryView(store: store) }
+                }
                 Button("保存した回答本文をすべて削除", role: .destructive) { confirming = true }
                     .accessibilityIdentifier("deleteAllTypedAnswers")
-                Text("本文の削除ではFSRS・回答回数・復習予定は変わりません。書き出したバックアップには過去の本文が残るため、必要ならそのファイルも削除してください。")
-                    .font(.footnote).foregroundStyle(.secondary)
+            } footer: {
+                Text("本文を削除しても評価履歴・FSRS・復習予定は残ります。作成済みの完全バックアップや復元ポイントに含まれる本文は削除されません。")
             }
+            DisclosureGroup("保存する内容") {
+                Text("初期値はオフです。オンの間に文字入力で自己評価した回答を、問題・模範解答・評価・時刻と一緒に端末内に保存します。外部送信やAI採点は行いません。通常のライブラリ検索には含めません。")
+                Text("完全バックアップには保存した回答本文も含まれます。")
+            }
+            .font(.subheadline)
         }
         .navigationTitle("回答の保存設定")
-        .task { do { policy = try store.repository.options().typedAnswerPolicy ?? TypedAnswerPolicy() } catch { failure = error.localizedDescription } }
+        .onAppear(perform: loadPolicy)
+        .alert("保存期間を変更しますか？", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), presenting: pending) { preview in
+            Button("\(preview.count)件を削除して変更", role: .destructive) { commit(preview) }
+            Button("キャンセル", role: .cancel) { pending = nil }
+        } message: { preview in
+            Text("保存期間を\(preview.proposed.retentionDays)日にすると、回答本文\(preview.count)件が削除されます。評価履歴と復習予定は残ります。")
+        }
         .confirmationDialog("保存した回答本文をすべて削除しますか？", isPresented: $confirming, titleVisibility: .visible) {
             Button("本文をすべて削除", role: .destructive) {
                 do { try store.repository.deleteTypedAnswers() } catch { failure = error.localizedDescription }
             }
         }
-        .alert("保存できませんでした", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+        .alert("回答の保存設定を処理できませんでした", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("閉じる", role: .cancel) { failure = nil }
         } message: { Text(failure ?? "") }
     }
-    private func save(_ change: (inout TypedAnswerPolicy) -> Void) {
-        var value = policy; change(&value)
-        do { try store.repository.updateTypedAnswerPolicy(value, now: store.clock()); policy = value }
-        catch { failure = error.localizedDescription }
+    private func loadPolicy() {
+        do { policy = try store.repository.options().typedAnswerPolicy ?? TypedAnswerPolicy() }
+        catch { policy = nil; failure = error.localizedDescription }
+    }
+    private func propose(_ change: (inout TypedAnswerPolicy) -> Void) {
+        guard let policy, pending == nil else { return }
+        var proposed = policy
+        change(&proposed)
+        guard policy != proposed else { return }
+        do {
+            let preview = try store.repository.previewTypedAnswerPolicy(from: policy, to: proposed, now: store.clock())
+            if preview.count > 0 { pending = preview }
+            else { commit(preview) }
+        } catch { loadPolicy(); failure = error.localizedDescription }
+    }
+    private func commit(_ preview: TypedAnswerPolicyPreview) {
+        do {
+            try store.repository.updateTypedAnswerPolicy(preview.proposed, now: store.clock(), confirming: preview)
+            policy = preview.proposed
+        } catch { loadPolicy(); failure = error.localizedDescription }
     }
 }
 
@@ -288,7 +325,7 @@ struct TypedAnswerHistoryView: View {
             Section {
                 Text("回答時点の問題・模範解答です。後のカード編集や削除では変わりません。本文を削除してもFSRSと評価履歴は保持します。")
                     .font(.footnote).foregroundStyle(.secondary)
-                NavigationLink("回答の保存設定") { TypedAnswerSettingsView(store: store) }
+                NavigationLink("回答の保存設定") { TypedAnswerSettingsView(store: store, fromHistory: true) }
             }
             if filtered.isEmpty {
                 ContentUnavailableView("保存した回答がありません", systemImage: "text.bubble",
@@ -315,7 +352,10 @@ struct TypedAnswerHistoryView: View {
         }
         .navigationTitle("タイピング回答")
         .searchable(text: $search, prompt: "保存した問題・回答・模範解答を検索")
-        .task { do { answers = try store.repository.savedTypedAnswers(now: store.clock()) } catch { failure = error.localizedDescription } }
+        .onAppear {
+            do { answers = try store.repository.savedTypedAnswers(now: store.clock()) }
+            catch { answers = []; failure = error.localizedDescription }
+        }
         .alert("履歴を読み込めませんでした", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("閉じる", role: .cancel) { failure = nil }
         } message: { Text(failure ?? "") }
