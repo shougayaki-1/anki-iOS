@@ -471,7 +471,8 @@ struct StudyCalendarSection: View {
                 ForEach(0..<7, id: \.self) { index in
                     Text(calendar.veryShortWeekdaySymbols[(index + calendar.firstWeekday - 1) % 7]).font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(0..<leading, id: \.self) { _ in Color.clear.frame(height: 44) }
+                // Keep placeholder IDs distinct from the weekday labels above.
+                ForEach((-leading)..<0, id: \.self) { _ in Color.clear.frame(height: 44) }
                 ForEach(dates, id: \.self) { date in
                     dayCell(date)
                 }
