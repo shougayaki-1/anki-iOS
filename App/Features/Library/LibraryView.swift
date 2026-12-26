@@ -142,7 +142,7 @@ struct LibraryView: View {
         ForEach(rows) { row in
             LibraryTreeRowView(row: row, store: store,
                 cardRow: row.note.map { LibraryCardRow(card: $0.card, index: index,
-                    flag: cardMarks[$0.card.id]?.flag, groupedCount: $0.cardIDs.count) },
+                    flag: cardMarks[$0.card.id]?.flag, groupedCount: $0.cardIDs.count, groupedSuspended: $0.suspendedCount) },
                 isEditing: editMode.isEditing, hasSearch: hasSearch,
                 isSelected: row.note.map { $0.cardIDs.isSubset(of: selection) } ?? false,
                 isPartiallySelected: row.note.map { !selection.isDisjoint(with: $0.cardIDs) } ?? false,
@@ -664,13 +664,23 @@ struct LibraryCardRow: View, Equatable {
     let content: LibraryRowContent
     var flag: CardFlag? = nil
     let groupedCount: Int?
+    let groupedSuspended: Int
 
-    init(card: LibraryCard, index: LibraryIndex?, flag: CardFlag? = nil, groupedCount: Int? = nil) {
+    init(card: LibraryCard, index: LibraryIndex?, flag: CardFlag? = nil,
+         groupedCount: Int? = nil, groupedSuspended: Int = 0) {
         self.groupedCount = groupedCount
+        self.groupedSuspended = groupedSuspended
         content = index?.rowContents[card.id] ?? LibraryRowContent(question: "カードを表示できません",
             kindTitle: index?.notes[card.noteID]?.kind.title ?? "", siblingCount: index?.siblingCounts[card.noteID] ?? 1,
             isSuspended: card.isSuspended)
         self.flag = flag
+    }
+
+    private var suspensionLabel: String {
+        if let groupedCount, groupedCount > 1 {
+            return groupedSuspended == 0 ? "" : " · \(groupedSuspended)枚停止中"
+        }
+        return content.isSuspended ? " · 停止中" : ""
     }
 
     var body: some View {
@@ -682,7 +692,7 @@ struct LibraryCardRow: View, Equatable {
                      ? "この問題から\(groupedCount)枚" : "一致 \(groupedCount)枚 / この問題から全\(content.siblingCount)枚")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text(content.kindTitle + (content.isSuspended ? " · 停止中" : ""))
+            Text(content.kindTitle + suspensionLabel)
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

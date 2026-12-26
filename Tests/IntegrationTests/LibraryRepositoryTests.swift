@@ -101,6 +101,16 @@ final class LibraryRepositoryTests: XCTestCase {
         XCTAssertEqual(LibraryTreeProjection.expandedIDs(saved), expanded)
         let nameSearch = LibraryTreeProjection(decks: decks, index: index, results: LibraryResults(), search: "Lesson4")
         XCTAssertEqual(nameSearch.rows(expanded: []).compactMap { $0.deck?.id }, [root, child, grandchild])
+
+        let reverse = LibraryCard(id: UUID(), noteID: directNote, deckID: root, variantKey: "basic:reverse",
+                                  isSuspended: true, createdAt: now.addingTimeInterval(1))
+        index.cardsByDeck[root] = [reverse, direct]
+        index.siblingCounts[directNote] = 2; index.cardCount += 1
+        let both = LibraryTreeProjection(decks: decks, index: index, results: index.results(), search: "")
+        XCTAssertEqual(both.notesByDeck[root]?.first?.card.id, direct.id)
+        XCTAssertEqual(both.notesByDeck[root]?.first?.suspendedCount, 1)
+        let reverseOnly = LibraryTreeProjection(decks: decks, index: index, results: index.results(matching: [reverse.id]), search: "Back")
+        XCTAssertEqual(reverseOnly.notesByDeck[root]?.first?.card.id, reverse.id)
     }
 
     func testHintOnlyEditOfLegacyContentPreservesActiveSession() throws {
@@ -1033,7 +1043,7 @@ extension LibraryRepositoryTests {
             index.rowContents[target.id] = LibraryRowContent(question: question, kindTitle: "Basic",
                 siblingCount: 2, isSuspended: false)
             let row = LibraryTreeRow(deck: nil,
-                note: LibraryNoteRow(card: target, cardIDs: siblings ?? [target.id]),
+                note: LibraryNoteRow(card: target, cardIDs: siblings ?? [target.id], suspendedCount: 0),
                 depth: depth, cardCount: 0, expanded: false, expandable: false)
             return LibraryTreeRowView(row: row, store: store,
                 cardRow: LibraryCardRow(card: target, index: index, flag: flag),
