@@ -79,6 +79,7 @@ struct MemoryGardenPlot: View {
     private var total: Int { groups.reduce(0) { $0 + $1.cards.count } }
 
     var body: some View {
+        let canShowGrowth = visible && store.selectedTab == 2 && scenePhase == .active
         VStack(alignment: .leading, spacing: 6) {
             MemoryGardenScene(counts: groups.map { $0.cards.count }, selected: selected, growingFrom: growth?.from, growingTo: growth?.to, progress: growthProgress)
                 .frame(height: height)
@@ -94,8 +95,12 @@ struct MemoryGardenPlot: View {
                     .font(.caption.weight(.medium)).foregroundStyle(Color.accentColor).accessibilityIdentifier("gardenGrowthStatus")
             }
         }
-        .task(id: visible && store.selectedTab == 2 && scenePhase == .active) {
-            guard visible, store.selectedTab == 2, scenePhase == .active else { growth = nil; growthProgress = 1; return }
+        .task(id: canShowGrowth) {
+            guard canShowGrowth else { growth = nil; growthProgress = 1; return }
+            // Let the tab transition and first layout settle before claiming a
+            // saved event. A cancelled task must not consume it for the next view.
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            guard !Task.isCancelled, visible, store.selectedTab == 2, scenePhase == .active else { return }
             let claimed = store.claimGardenGrowth(groups: groups)
             #if DEBUG
             let forcedReduction = ProcessInfo.processInfo.arguments.contains("-study-test-reduce-motion")
