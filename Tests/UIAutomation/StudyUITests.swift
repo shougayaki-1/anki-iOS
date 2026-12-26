@@ -407,7 +407,8 @@ final class StudyUITests: XCTestCase {
 
     func testDeckLearningOverrideSavesAndSurvivesRelaunch() {
         let app = app()
-        create(app, question: "Deck settings", answer: "A")
+        app.tabBars.buttons["ライブラリ"].tap()
+        XCTAssertTrue(app.buttons["マイデッキの操作"].waitForExistence(timeout: 10))
         app.buttons["マイデッキの操作"].tap(); app.buttons["デッキを編集"].tap()
         let limit = app.switches["新規上限を指定"]
         scrollTo(limit, app: app); limit.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -415,7 +416,11 @@ final class StudyUITests: XCTestCase {
         editNumber(app, id: "deckNewLimit", text: "501")
         XCTAssertTrue(app.staticTexts["deckNewLimitError"].exists)
         XCTAssertFalse(app.buttons["保存"].isEnabled)
+        app.buttons["deckNewLimitClear"].tap()
+        app.buttons["deckNewLimitDone"].tap()
+        XCTAssertTrue(app.staticTexts["deckNewLimitError"].exists)
         app.buttons["deckNewLimitCancel"].tap()
+        XCTAssertTrue(app.buttons["保存"].isEnabled)
         for value in ["0", "500", "200"] {
             editNumber(app, id: "deckNewLimit", text: value)
             XCTAssertTrue((app.textFields["deckNewLimit"].value as? String)?.contains(value) == true)
@@ -433,6 +438,15 @@ final class StudyUITests: XCTestCase {
         XCTAssertEqual(app.switches["目標保持率を指定"].value as? String, "1")
         XCTAssertTrue((app.textFields["deckNewLimit"].value as? String)?.contains("200") == true)
         XCTAssertTrue((app.textFields["deckRetention"].value as? String)?.contains("97") == true)
+        for toggle in [limit, retention] {
+            scrollTo(toggle, app: app)
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertEqual(toggle.value as? String, "0")
+        }
+        app.buttons["cancelDeckEditor"].tap()
+        app.buttons["マイデッキの操作"].tap(); app.buttons["デッキを編集"].tap()
+        XCTAssertEqual(limit.value as? String, "1")
+        XCTAssertEqual(retention.value as? String, "1")
     }
 
     func testHomeResponseSettingPersistsAndStartsTyping() {
