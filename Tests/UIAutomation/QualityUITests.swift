@@ -326,11 +326,11 @@ final class QualityUITests: XCTestCase {
         XCTAssertTrue(filter.waitForExistence(timeout: 15)); XCTAssertTrue(filter.label.contains("マイデッキ"))
     }
 
-    func testDeckManagerShowsFolderTreeAndSupportsChildCreation() {
+    func testLibraryShowsFolderTreeAndSupportsChildCreation() {
         deckTreeScenario(accessibility: false)
     }
 
-    func testDeckManagerTreeLargestDynamicTypeKeepsDisclosureAndEditingSeparate() {
+    func testLibraryTreeLargestDynamicTypeKeepsDisclosureAndEditingSeparate() {
         deckTreeScenario(accessibility: true)
     }
 
@@ -341,17 +341,15 @@ final class QualityUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
         app.tabBars.buttons["ライブラリ"].tap()
-        app.buttons["デッキ管理"].tap()
-
-        // Toolbar plus always creates a root, independent of the selected row.
-        app.buttons["デッキ追加"].tap()
+        XCTAssertFalse(app.buttons["デッキ管理"].exists)
+        app.buttons["libraryActions"].tap(); app.buttons["createLibraryDeck"].tap()
         let name = app.textFields["deckNameInput"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("英語")
         app.buttons["保存"].tap()
-        let root = app.buttons.matching(NSPredicate(format: "label == %@", "英語を編集")).firstMatch
+        let root = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'libraryDeck-' AND label CONTAINS '英語'")).firstMatch
         XCTAssertTrue(root.waitForExistence(timeout: 5))
-        root.press(forDuration: 1.1)
+        scrollTo(root, app: app); root.press(forDuration: 1.1)
         let addChild = app.buttons["子デッキを追加"]
         XCTAssertTrue(addChild.waitForExistence(timeout: 5))
         addChild.tap()
@@ -360,28 +358,25 @@ final class QualityUITests: XCTestCase {
         childName.tap(); childName.typeText("Final Draft")
         app.buttons["保存"].tap()
 
-        let child = app.buttons.matching(NSPredicate(format: "label == %@", "英語 / Final Draftを編集")).firstMatch
-        let collapse = app.buttons.matching(NSPredicate(format: "label == %@", "英語を折りたたむ")).firstMatch
-        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        let child = app.buttons["Final Draftの操作"]
         XCTAssertTrue(child.waitForExistence(timeout: 5))
-        scrollTo(collapse, app: app)
-        XCTAssertGreaterThanOrEqual(collapse.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(collapse.frame.height, 44)
-        collapse.tap()
-        XCTAssertFalse(child.exists)
-        let expand = app.buttons.matching(NSPredicate(format: "label == %@", "英語を展開する")).firstMatch
-        XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        expand.tap()
+        scrollTo(root, app: app)
+        XCTAssertGreaterThanOrEqual(root.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(root.frame.height, 44)
+        root.tap()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+        root.tap()
         XCTAssertTrue(child.waitForExistence(timeout: 5))
         scrollTo(child, app: app)
         if accessibility { attach(app, name: "Issue40-largest-type-tree") }
         child.tap()
+        app.buttons["デッキを編集"].tap()
         XCTAssertTrue(app.textFields["deckNameInput"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["deckNameInput"].value as? String, "Final Draft")
         let parentField = app.buttons["deckParentPicker"]
         scrollTo(parentField, app: app); parentField.tap()
         let parentExpand = app.buttons["英語を展開する"]
-        XCTAssertTrue(parentExpand.waitForExistence(timeout: 5)); parentExpand.tap()
+        if parentExpand.waitForExistence(timeout: 2) { parentExpand.tap() }
         let forbidden = app.buttons["英語 / Final Draft"]
         XCTAssertTrue(forbidden.waitForExistence(timeout: 5)); XCTAssertFalse(forbidden.isEnabled)
         app.buttons["cancelDeckSelection"].tap()
@@ -394,12 +389,11 @@ final class QualityUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
         app.tabBars.buttons["ライブラリ"].tap()
-        app.buttons["デッキ管理"].tap(); app.buttons["デッキ追加"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["createLibraryDeck"].tap()
         let name = app.textFields["deckNameInput"]
         XCTAssertTrue(name.waitForExistence(timeout: 5)); name.tap(); name.typeText("Cancelled deck")
         app.buttons["cancelDeckEditor"].tap()
-        XCTAssertFalse(app.staticTexts["Cancelled deck"].exists)
-        app.buttons["閉じる"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["Cancelled deckの操作"].exists)
         app.swipeDown()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("No matching keyword")
@@ -537,7 +531,7 @@ final class QualityUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
         app.tabBars.buttons["ライブラリ"].tap()
-        app.buttons["openImport"].tap(); app.buttons["selectImportFile"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap(); app.buttons["selectImportFile"].tap()
         var file = app.cells.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
         if !file.waitForExistence(timeout: 3) {
             let search = app.searchFields.firstMatch
@@ -575,7 +569,7 @@ final class QualityUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", id, "-study-test-file-fixtures"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15)); app.tabBars.buttons["ライブラリ"].tap()
-        app.buttons["openImport"].tap(); app.buttons["selectImportFile"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap(); app.buttons["selectImportFile"].tap()
         selectFile("UITest-\(id)", app: app)
         // Wait for the document picker to finish dismissing and populate the form.
         expectation(for: NSPredicate(format: "value CONTAINS %@", "CSV file question"),
@@ -677,7 +671,7 @@ extension QualityUITests {
         app.launchArguments = ["-study-test-store", id, "-study-test-file-fixtures"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15)); app.tabBars.buttons["ライブラリ"].tap()
-        app.buttons["openImport"].tap(); app.buttons["selectImportFile"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap(); app.buttons["selectImportFile"].tap()
         selectFile("Images-\(id)", app: app)
         XCTAssertTrue(app.navigationBars["インポート"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["images/symbol.png"].firstMatch.exists)

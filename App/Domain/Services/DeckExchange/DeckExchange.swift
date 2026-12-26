@@ -219,26 +219,7 @@ struct DeckFileManifest: Codable {
 
 extension StudyRepository {
     func captureDeckPackage(rootID: UUID) throws -> (DeckPackage, [UUID: URL]) {
-        let allDecks = try decks()
-        guard allDecks.contains(where: { $0.id == rootID }) else { throw StudyError.missingRecord }
-        var selected: Set<UUID> = [rootID]
-        while true {
-            let descendants = Set(allDecks.filter { $0.parentID.map { selected.contains($0) } == true }.map(\.id))
-            let next = selected.union(descendants)
-            if next == selected { break }; selected = next
-        }
-        let names = Dictionary(uniqueKeysWithValues: try tags().map { ($0.id, $0.name) })
-        let shared = try notes().filter { selected.contains($0.deckID) }.map { note -> SharedNote in
-            var content = try JSONDecoder().decode(TextContent.self, from: note.contentPayload); content.speechOverrides = nil
-            return SharedNote(id: note.id, deckID: note.deckID, kind: NoteKind(rawValue: note.type) ?? .basic,
-                content: content, responseMode: ResponseMode(rawValue: note.defaultResponseMode) ?? .mental,
-                tags: note.tagIDs.compactMap { names[$0] }.sorted())
-        }.sorted { $0.id.uuidString < $1.id.uuidString }
-        let ids = Set(shared.flatMap { [$0.content.imageID].compactMap { $0 } + $0.content.audioIDs })
-        let assets = try assets().filter { ids.contains($0.id) }
-        let media = assets.map { SharedMedia(id: $0.id, mediaType: $0.mediaType, width: $0.width, height: $0.height, sha256: $0.sha256) }.sorted { $0.id.uuidString < $1.id.uuidString }
-        let package = DeckPackage(rootID: rootID, decks: allDecks.filter { selected.contains($0.id) }.map { SharedDeck(id: $0.id, name: $0.name, parentID: $0.id == rootID ? nil : $0.parentID) }.sorted { $0.id.uuidString < $1.id.uuidString }, notes: shared, media: media)
-        return (package, try Dictionary(uniqueKeysWithValues: assets.map { ($0.id, try assetURL(id: $0.id)) }))
+        try DeckExchange.capture(context: context, mediaStore: mediaStore, rootID: rootID)
     }
     func previewDeckImport(_ validated: ValidatedDeckPackage, destination: DeckImportDestination = .newRoot) throws -> DeckImportPreview {
         let package = validated.package, hashes = Dictionary(uniqueKeysWithValues: package.media.map { ($0.id, $0.sha256) })
@@ -483,10 +464,78 @@ extension StudyRepository {
     }
 }
 
+struct DeckExportPreview: Sendable {
+    let package: DeckPackage
+    let cardCount: Int
+    let paths: [String]
+
+    init(package: DeckPackage) throws {
+        self.package = package
+        cardCount = try package.notes.reduce(0) { count, note in
+            try Task.checkCancellation()
+            return count + (try CardGeneration.variants(kind: note.kind, content: note.content).count)
+        }
+        let byID = Dictionary(uniqueKeysWithValues: package.decks.map { ($0.id, $0) })
+        paths = try package.decks.map { deck in
+            try Task.checkCancellation()
+            var cursor: UUID? = deck.id, names: [String] = [], seen = Set<UUID>()
+            while let id = cursor {
+                guard seen.insert(id).inserted, let item = byID[id] else { throw BackupError.invalidData }
+                names.append(item.name)
+                cursor = item.parentID
+            }
+            return names.reversed().joined(separator: " / ")
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+}
+
 extension DeckExchange {
+    // Use the same subtree, content-only projection and media paths for counts and output.
+    // No SwiftData models leave the context that fetched them.
+    fileprivate static func capture(context: ModelContext, mediaStore: MediaStore, rootID: UUID) throws -> (DeckPackage, [UUID: URL]) {
+        let allDecks = try context.fetch(FetchDescriptor<Deck>())
+        guard allDecks.contains(where: { $0.id == rootID }) else { throw StudyError.missingRecord }
+        var children: [UUID: [UUID]] = [:]
+        for deck in allDecks {
+            try Task.checkCancellation()
+            if let parent = deck.parentID { children[parent, default: []].append(deck.id) }
+        }
+        var selected = Set<UUID>(), pending = [rootID]
+        while let id = pending.popLast() {
+            try Task.checkCancellation()
+            guard selected.insert(id).inserted else { continue }
+            if let nested = children[id] { pending.append(contentsOf: nested) }
+        }
+        let names = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Tag>()).map { ($0.id, $0.name) })
+        let selectedIDs = Array(selected)
+        let notes = try context.fetch(FetchDescriptor<Note>(predicate: #Predicate { selectedIDs.contains($0.deckID) }))
+        let shared = try notes.map { note -> SharedNote in
+            try Task.checkCancellation()
+            var content = try JSONDecoder().decode(TextContent.self, from: note.contentPayload); content.speechOverrides = nil
+            return SharedNote(id: note.id, deckID: note.deckID, kind: NoteKind(rawValue: note.type) ?? .basic,
+                content: content, responseMode: ResponseMode(rawValue: note.defaultResponseMode) ?? .mental,
+                tags: note.tagIDs.compactMap { names[$0] }.sorted())
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        let ids = Set(shared.flatMap { [$0.content.imageID].compactMap { $0 } + $0.content.audioIDs })
+        let assets = try context.fetch(FetchDescriptor<MediaAsset>()).filter { ids.contains($0.id) }
+        let media = assets.map { SharedMedia(id: $0.id, mediaType: $0.mediaType, width: $0.width, height: $0.height, sha256: $0.sha256) }.sorted { $0.id.uuidString < $1.id.uuidString }
+        let package = DeckPackage(rootID: rootID, decks: allDecks.filter { selected.contains($0.id) }.map { SharedDeck(id: $0.id, name: $0.name, parentID: $0.id == rootID ? nil : $0.parentID) }.sorted { $0.id.uuidString < $1.id.uuidString }, notes: shared, media: media)
+        return (package, try Dictionary(uniqueKeysWithValues: assets.map { ($0.id, try mediaStore.url(for: $0.relativePath)) }))
+    }
+
+    @MainActor static func preview(repository: StudyRepository, rootID: UUID) async throws -> DeckExportPreview {
+        let container = repository.context.container, mediaStore = repository.mediaStore
+        let task = Task.detached(priority: .userInitiated) {
+            let (package, _) = try capture(context: ModelContext(container), mediaStore: mediaStore, rootID: rootID)
+            return try DeckExportPreview(package: package)
+        }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
     @MainActor static func export(repository: StudyRepository, rootID: UUID) async throws -> Data {
-        let (package, urls) = try repository.captureDeckPackage(rootID: rootID)
+        let container = repository.context.container, mediaStore = repository.mediaStore
         let task = Task.detached(priority: .utility) {
+            let (package, urls) = try capture(context: ModelContext(container), mediaStore: mediaStore, rootID: rootID)
             var bytes: [UUID: Data] = [:], total = 0
             for (id, url) in urls {
                 try Task.checkCancellation()

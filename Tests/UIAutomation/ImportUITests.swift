@@ -14,7 +14,7 @@ final class ImportUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-import-3000"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["openImport"].tap()
+        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         let preview = app.buttons["previewImport"]
         for _ in 0..<8 where !preview.isHittable { app.swipeUp() }
         preview.tap()
@@ -34,7 +34,7 @@ final class ImportUITests: XCTestCase {
         } else {
             // The second coordinate tap may land on the completion's Close button
             // after a fast commit. Check persisted counts whichever screen remains.
-            let finished = NSPredicate { _, _ in result.exists || app.buttons["openImport"].exists }
+            let finished = NSPredicate { _, _ in result.exists || app.buttons["libraryActions"].exists }
             expectation(for: finished, evaluatedWith: app)
             waitForExpectations(timeout: 20)
             if result.exists { app.buttons["closeImport"].tap() }
@@ -53,7 +53,7 @@ final class ImportUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["openImport"].tap()
+        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         func importOne() {
             let text = app.textViews["importText"]
             XCTAssertTrue(text.waitForExistence(timeout: 5)); text.tap()
@@ -82,7 +82,7 @@ final class ImportUITests: XCTestCase {
         tapVisible("retryEmptyImport")
         XCTAssertTrue(app.buttons["confirmImport"].waitForExistence(timeout: 5))
         app.buttons["closeImport"].tap()
-        XCTAssertTrue(app.buttons["openImport"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["libraryActions"].waitForExistence(timeout: 5))
     }
 
     func testCSVHintHeaderPreviewEditingAndLearning() {
@@ -90,7 +90,7 @@ final class ImportUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["openImport"].tap()
+        app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         let text = app.textViews["importText"]
         XCTAssertTrue(text.waitForExistence(timeout: 5)); text.tap()
         text.typeText("question,answer,ヒント\nCSV hint question,CSV answer,Initial clue")
@@ -123,7 +123,7 @@ final class ImportUITests: XCTestCase {
         app.launch()
         let library = app.tabBars.buttons["ライブラリ"]
         XCTAssertTrue(library.waitForExistence(timeout: 15)); library.tap()
-        app.buttons["openImport"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         let text = app.textViews["importText"]
         XCTAssertTrue(text.waitForExistence(timeout: 5)); text.tap()
         text.typeText("Q: Import first\nA: First answer\nQ: Import first\nA: First answer\nQ: Import second\nA: Second answer\nQ: Incomplete")
@@ -156,7 +156,7 @@ final class ImportUITests: XCTestCase {
         app.launch()
         let library = app.tabBars.buttons["ライブラリ"]
         XCTAssertTrue(library.waitForExistence(timeout: 15)); library.tap()
-        app.buttons["openImport"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
         let text = app.textViews["importText"]
         XCTAssertTrue(text.waitForExistence(timeout: 5)); text.tap()
         let csv = "Question,Answer\n" + (1...41).map { "Q\($0),A\($0)" }.joined(separator: "\n")
@@ -216,21 +216,19 @@ final class ImportUITests: XCTestCase {
         app.launch()
         let library = app.tabBars.buttons["ライブラリ"]
         XCTAssertTrue(library.waitForExistence(timeout: 15)); library.tap()
-        app.buttons["デッキ管理"].tap()
-        app.buttons["デッキ追加"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["createLibraryDeck"].tap()
         let name = app.textFields["deckNameInput"]
         XCTAssertTrue(name.waitForExistence(timeout: 5)); name.tap(); name.typeText("Science")
         app.buttons["保存"].tap()
-        app.buttons["デッキ追加"].tap()
+        app.buttons["libraryActions"].tap(); app.buttons["createLibraryDeck"].tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5)); name.tap(); name.typeText("Biology")
         app.buttons["deckParentPicker"].tap(); app.buttons["Science"].firstMatch.tap()
         app.buttons["保存"].tap()
-        let expand = app.buttons.matching(NSPredicate(format: "label == %@", "Scienceを展開する")).firstMatch
+        let expand = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'libraryDeck-' AND label CONTAINS 'Science'")).firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
         expand.tap()
-        let child = app.buttons.matching(NSPredicate(format: "label == %@", "Science / Biologyを編集")).firstMatch
+        let child = app.buttons["Biologyの操作"]
         XCTAssertTrue(child.waitForExistence(timeout: 5))
-        app.buttons["閉じる"].tap()
         app.buttons["addNote"].tap()
         app.buttons["noteDeckPicker"].tap()
         app.buttons["Scienceを展開する"].tap()
@@ -278,7 +276,7 @@ extension ImportUITests {
             app.launchArguments = ["-study-test-store", id, "-study-test-deck-update"] + (reset ? ["-study-test-deck-update-reset"] : [])
             app.launch()
             XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
-            app.tabBars.buttons["ライブラリ"].tap(); app.buttons["openImport"].tap()
+            app.tabBars.buttons["ライブラリ"].tap(); app.buttons["libraryActions"].tap(); app.buttons["openImport"].tap()
             XCTAssertTrue(app.buttons["confirmDeckImport"].waitForExistence(timeout: 10))
             let mode = app.descendants(matching: .any)["deckImportMode"].firstMatch
             try scrollTo(mode); mode.tap(); app.buttons["選択した既存デッキに統合"].tap()

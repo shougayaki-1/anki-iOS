@@ -1,6 +1,6 @@
 import SwiftUI
 
-// An independent destination; DeckManagerView (#40) remains untouched.
+// The shortcut displays only the selected deck and its descendants.
 struct ShortcutDeckDestination: Identifiable, Hashable {
     let id: UUID
 }

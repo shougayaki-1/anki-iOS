@@ -380,9 +380,13 @@ extension BackupRepositoryTests {
         }
         try source.createNote(NoteInput(deckID: source.decks()[0].id, question: "Private unrelated", answer: "Do not share"), now: now)
         let before = try BackupData.capture(source)
+        let summary = try await DeckExchange.preview(repository: source, rootID: child.id)
         let bytes = try await DeckExchange.export(repository: source, rootID: child.id)
         XCTAssertEqual(try BackupData.capture(source), before)
         let validated = try DeckExchange.decode(bytes)
+        XCTAssertEqual(validated.package, summary.package)
+        XCTAssertEqual(summary.cardCount, validated.cardCount)
+        XCTAssertEqual(summary.paths, [child.name])
         XCTAssertEqual(validated.package.notes.count, 4)
         XCTAssertEqual(validated.cardCount, 6)
         XCTAssertEqual(validated.package.decks.count, 1)
@@ -436,6 +440,39 @@ extension BackupRepositoryTests {
         XCTAssertEqual(try destination.importDeckPackage(validated, skipDuplicates: false, now: now), 4)
         _ = try BackupArchive.decode(await BackupService.export(repository: destination, now: now, appVersion: "test"))
     }
+    func testDeckExportPreviewRespectsRootAndRejectsChangedRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storeURL = root.appendingPathComponent("Study.store")
+        let store = try StudyStore(container: PersistenceController.makeStudyContainer(inMemory: true),
+                                   storageLocation: StudyStorageLocation(canonicalStore: storeURL))
+        let repo = store.repository
+        let title = "../英語:単語\n" + String(repeating: "あ", count: 150)
+        let selected = try repo.createDeck(name: title, now: now)
+        let other = try repo.createDeck(name: title, now: now)
+        let child = try repo.createDeck(name: "子", parentID: selected, now: now)
+        let nested = try repo.createDeck(name: "孫", parentID: child, now: now)
+        try repo.createNote(NoteInput(deckID: nested, question: "公開", answer: "回答", reverseEnabled: true), now: now)
+        try repo.createNote(NoteInput(deckID: other, question: "非公開", answer: "別デッキ"), now: now)
+        try store.reload()
+        let request = DeckExportRequest(rootID: selected, store: store)
+        XCTAssertTrue(request.isCurrent(in: store))
+        XCTAssertFalse(request.filename.contains("/"))
+        XCTAssertFalse(request.filename.contains(".."))
+        XCTAssertLessThan(request.filename.utf8.count, 200)
+        XCTAssertNotEqual(request.filename, DeckExportRequest(rootID: other, store: store).filename)
+        let summary = try await DeckExchange.preview(repository: repo, rootID: selected)
+        XCTAssertEqual(Set(summary.package.decks.map(\.id)), [selected, child, nested])
+        XCTAssertEqual(summary.package.notes.map(\.content.question), ["公開"])
+        XCTAssertEqual(summary.cardCount, 2)
+        let bytes = try await DeckExchange.export(repository: repo, rootID: selected)
+        XCTAssertEqual(try DeckExchange.decode(bytes).package, summary.package)
+        try repo.moveDeck(id: child, name: "移動", parentID: other, now: now)
+        XCTAssertFalse(request.isCurrent(in: store))
+        let updated = try await DeckExchange.preview(repository: repo, rootID: selected)
+        XCTAssertTrue(updated.package.notes.isEmpty)
+    }
+
     func testDeckExchangeRejectsCorruptionAndRollsBackAllModelsAndFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

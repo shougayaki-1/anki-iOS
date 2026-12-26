@@ -243,9 +243,12 @@ final class StudyStore {
         guard flushTypedDraft(), let deck = decks.first(where: { $0.id == id }) else { return }
         do { try repository.setStudyPaused(deckID: id, paused: !deck.isStudyPaused, now: clock()) }
         catch { failure = "休止設定を保存できませんでした。\n" + error.localizedDescription; return }
-        noteSaveNotice = NoteSaveNotice(message: deck.isStudyPaused ? "学習を再開しました。元の期限を過ぎたカードは復習対象になります。" : "学習を休止しました。カードと履歴、回答下書きとUndoは保持しています。")
-        do { try reload() }
-        catch { failure = "休止設定は保存済みですが、画面更新に失敗しました。\n" + error.localizedDescription }
+        do {
+            try reload()
+            let stillPaused = decks.first(where: { $0.id == id })?.isEffectivelyStudyPaused == true
+            let resumed = stillPaused ? "このデッキの休止を解除しました。親デッキの休止は継続中です。" : "学習を再開しました。元の期限を過ぎたカードは復習対象になります。"
+            noteSaveNotice = NoteSaveNotice(message: deck.isStudyPaused ? resumed : "学習を休止しました。カードと履歴、回答下書きとUndoは保持しています。")
+        } catch { failure = "休止設定は保存済みですが、画面更新に失敗しました。\n" + error.localizedDescription }
     }
 
 
@@ -613,7 +616,7 @@ final class StudyStore {
             return "現在のフィルター内の未学習カードは兄弟カードの同日抑制で待機中です。\(studyDayBoundaryMessage)"
         }
         if isNewLimitReached {
-            if newSlotsRemaining > 0 { return "デッキまたは親デッキの新規上限に達しました。ライブラリ > デッキ管理 > デッキ編集で確認できます。\(studyDayBoundaryMessage)" }
+            if newSlotsRemaining > 0 { return "デッキまたは親デッキの新規上限に達しました。ライブラリのデッキ行の「…」→「デッキを編集」で確認できます。\(studyDayBoundaryMessage)" }
             return "今日の新規学習は上限（\(settings.dailyNewLimit)枚）に達しました。\(studyDayBoundaryMessage)"
         }
         return "今は新規カードを出題できません。"
