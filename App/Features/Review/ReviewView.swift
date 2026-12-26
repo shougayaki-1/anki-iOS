@@ -187,7 +187,8 @@ struct ReviewView: View {
                     let total = review.visibleAnswerTotal ?? progress.limit
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline) {
-                            Text(review.sessionProgressHeadline)
+                            let completedTitle = review.sessionProgressUsesCards ? "今回の復習" : "今回の学習"
+                            Text(progress.isComplete ? completedTitle : review.sessionProgressHeadline)
                                 .font(.headline)
                                 .accessibilityIdentifier("remainingQuestions")
                             Spacer(minLength: 8)
