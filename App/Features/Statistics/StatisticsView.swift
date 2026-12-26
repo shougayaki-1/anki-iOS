@@ -94,7 +94,7 @@ private struct StatisticsTrendChart: View {
             .accessibilityHidden(true)
 
             let total = buckets.reduce(0.0) { $0 + metric.value($1) }
-            Text("表示期間の棒の合計: \(metric.formatted(total))")
+            Text(metric == .uniqueCards ? "期間別の延べ枚数 \(metric.formatted(total))" : "表示期間の棒の合計 \(metric.formatted(total))")
                 .font(.subheadline)
                 .accessibilityAddTraits(.isSummaryElement)
 
@@ -116,42 +116,10 @@ struct StatisticsDetailsView: View {
     @State private var period: StatisticsPeriod = .day
     @State private var metric: StatisticsMetric = .answers
 
-    private var selectedTagNames: String {
-        let names = store.tags.filter { store.statisticsScope.tagIDs.contains($0.id) }.map(\.name)
-        return names.isEmpty ? "すべて" : names.joined(separator: "、")
-    }
+    @State private var historyDays = 7
 
     var body: some View {
         List {
-                Section {
-                    NavigationLink("保存したタイピング回答") { TypedAnswerHistoryView(store: store) }
-                        .accessibilityIdentifier("typedAnswerHistory")
-                    NavigationLink("復習負荷予測・学習計画") { ReviewForecastView(store: store) }
-                        .accessibilityIdentifier("openReviewForecast")
-                }
-                if let progress = store.achievementProgress {
-                    Section("続けた記録（全デッキ）") {
-                        LabeledContent("現在の連続学習", value: "\(progress.currentStreak)日")
-                        LabeledContent("最長記録", value: "\(progress.longestStreak)日")
-                        LabeledContent("今日", value: progress.studiedToday ? "学習済み" : "これから学習できます")
-                        LabeledContent("今日学習したカード", value: "\(progress.uniqueCardsToday)枚")
-                        if let goal = store.settings.dailyGoal, goal > 0 {
-                            LabeledContent("今日の目標", value: "\(goal)枚")
-                        }
-                        NavigationLink("達成履歴") { AchievementHistoryView(store: store) }
-                    }
-                }
-                Section("集計条件") {
-                    DeckSelectionField("デッキ（子孫を含む）", decks: store.decks, selection: $store.statisticsScope.deckID, nilTitle: "すべてのデッキ", includesDescendants: true)
-                    NavigationLink {
-                        ContextualTagScopeSheet(store: store, scope: $store.statisticsScope)
-                    } label: {
-                        LabeledContent("タグ（すべてを含む）", value: selectedTagNames)
-                    }
-                    Text("ここでの絞り込みは記録専用です。ホームの学習対象には影響しません。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
                 if store.statisticsLoading {
                     Section { ProgressView("記録を集計しています…") }
                 } else if let error = store.statisticsError {
@@ -161,6 +129,44 @@ struct StatisticsDetailsView: View {
                         Button("再試行") { store.refreshStatistics() }
                     }
                 } else if let stats = store.statistics {
+                    Section("学習実績") {
+                        Picker("実績の期間", selection: $historyDays) {
+                            Text("7日").tag(7)
+                            Text("30日").tag(30)
+                            Text("90日").tag(90)
+                            Text("全期間").tag(0)
+                        }.pickerStyle(.segmented).accessibilityIdentifier("dashboardPeriod")
+                        if let total = stats.dashboardPeriods[historyDays] {
+                            LabeledContent("学習したカード", value: "\(total.cards)枚")
+                            LabeledContent("回答回数", value: "\(total.answers)回")
+                            LabeledContent("回答時間", value: total.answerTime)
+                        }
+                        Text(historyDays == 0 ? "全期間で同じカードは1枚として数えます。" : "今日を含む\(historyDays)日間で同じカードは1枚として数えます。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        NavigationLink("月間カレンダー・日別の内訳", value: StatisticsDestination.day(nil))
+                    }
+                    if let insights = stats.insights[historyDays], !insights.isEmpty {
+                        Section("気づきの根拠") {
+                            ForEach(insights) { insight in
+                                StudyInsightLink(store: store, insight: insight, inList: true)
+                            }
+                        }
+                    }
+                    Section("学習推移") {
+                        Picker("期間", selection: $period) {
+                            ForEach(StatisticsPeriod.allCases) { value in
+                                Text(value.title).tag(value)
+                            }
+                        }.pickerStyle(.segmented)
+                        Text(period == .day ? "直近30日" : period == .week ? "直近12週間" : "直近12か月")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Picker("指標", selection: $metric) {
+                            ForEach(StatisticsMetric.allCases) { value in
+                                Text(value.title).tag(value)
+                            }
+                        }
+                        StatisticsTrendChart(statistics: stats, period: period, metric: metric)
+                    }
                     Section("今日の記録") {
                         let today = stats.days[0]
                         LabeledContent("学習したカード（ユニーク）", value: "\(today.cards)枚")
@@ -172,18 +178,17 @@ struct StatisticsDetailsView: View {
                         Text("学習日は\(store.settings.dayStartHour)時を境界とします（24時間表記）。今日の目標や、進行中セッションの残り回答数とは異なります。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    Section("学習推移") {
-                        Picker("期間", selection: $period) {
-                            ForEach(StatisticsPeriod.allCases) { value in
-                                Text(value.title).tag(value)
+                    if let progress = store.achievementProgress {
+                        Section("続けた記録（全デッキ）") {
+                            LabeledContent("現在の連続学習", value: "\(progress.currentStreak)日")
+                            LabeledContent("最長記録", value: "\(progress.longestStreak)日")
+                            LabeledContent("今日", value: progress.studiedToday ? "学習済み" : "これから学習できます")
+                            LabeledContent("今日学習したカード", value: "\(progress.uniqueCardsToday)枚")
+                            if let goal = store.settings.dailyGoal, goal > 0 {
+                                LabeledContent("今日の目標", value: "\(goal)枚")
                             }
-                        }.pickerStyle(.segmented)
-                        Picker("指標", selection: $metric) {
-                            ForEach(StatisticsMetric.allCases) { value in
-                                Text(value.title).tag(value)
-                            }
+                            NavigationLink("達成履歴") { AchievementHistoryView(store: store) }
                         }
-                        StatisticsTrendChart(statistics: stats, period: period, metric: metric)
                     }
                     Section("自己評価（全履歴）") {
                         ForEach(ReviewGrade.allCases, id: \.self) { grade in
@@ -197,8 +202,7 @@ struct StatisticsDetailsView: View {
                             }()
                             LabeledContent(name, value: "\(stats.ratings[grade, default: 0])回")
                         }
-                        LabeledContent("確定した回答時間の合計",
-                                       value: "\(stats.durationMs / 60_000)分")
+                        LabeledContent("確定した回答時間の合計", value: stats.dashboardPeriods[0]?.answerTime ?? "—")
                     }
                     Section("現在の定着状況（推定）") {
                         NavigationLink("記憶の状態を詳しく見る") { MemoryAnalysisView(store: store) }
@@ -228,6 +232,8 @@ struct StatisticsDetailsView: View {
                 }
             }
         .navigationTitle("学習の詳細")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { StatisticsScopeButton(store: store) } }
     }
 }
 

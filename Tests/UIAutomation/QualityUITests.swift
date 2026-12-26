@@ -48,12 +48,12 @@ final class QualityUITests: XCTestCase {
         app.buttons["pauseStudy"].tap()
         app.tabBars.buttons["記録"].tap()
         XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 15))
-        let scene = app.descendants(matching: .any)["memoryGarden"].firstMatch
-        for _ in 0..<14 {
-            if scene.exists, scene.frame.minY >= 70, scene.frame.maxY < app.frame.height - 100 { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.58)))
-        }
-        XCTAssertTrue(app.staticTexts["gardenGrowthStatus"].waitForExistence(timeout: 5))
+        let preview = app.buttons["dashboardGarden"]
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "学習で"), evaluatedWith: preview)
+        waitForExpectations(timeout: 5)
+        preview.tap()
+        XCTAssertTrue(app.buttons["garden-芽"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["gardenGrowthStatus"].exists)
         attach(app, name: "issue104-real-growth")
         app.buttons["garden-芽"].tap()
         app.buttons["gardenCards"].tap()
@@ -69,6 +69,7 @@ final class QualityUITests: XCTestCase {
             app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-garden", scenario, "-study-test-shortcut", "progress"] + extra
             app.launch()
             XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 20))
+            app.buttons["dashboardGarden"].tap()
             for _ in 0..<6 where !app.buttons["garden-花"].isHittable { app.swipeUp(velocity: .slow) }
             if scenario != "empty" {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48)))
@@ -104,6 +105,8 @@ final class QualityUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-dashboard", "-study-test-shortcut", "progress"]
         app.launch()
+        XCTAssertTrue(app.buttons["dashboardForecast"].waitForExistence(timeout: 20))
+        app.buttons["dashboardForecast"].tap()
         let open = app.buttons["openReviewForecast"]
         XCTAssertTrue(open.waitForExistence(timeout: 20))
         for _ in 0..<8 where !open.isHittable { app.swipeUp() }
@@ -138,7 +141,8 @@ final class QualityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["次の7日間の保存済み期日"].exists)
         attach(app, name: "issue105-forecast-evidence")
         app.navigationBars.buttons.firstMatch.tap()
-        for _ in 0..<5 where !app.segmentedControls["dashboardPeriod"].isHittable { app.swipeDown(velocity: .slow) }
+        scrollTo(app.buttons["openStatisticsDetails"], app: app)
+        app.buttons["openStatisticsDetails"].tap()
         app.segmentedControls["dashboardPeriod"].buttons["30日"].tap()
         XCTAssertTrue(app.buttons["insight-forecastPeak"].exists)
         app.terminate()
@@ -149,69 +153,59 @@ final class QualityUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-dashboard", "-study-test-shortcut", "progress"]
         app.launch()
         XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 20))
-        attach(app, name: "issue100-first-view")
+        attach(app, name: "issue254-today")
+        func back() { app.navigationBars.buttons.firstMatch.tap() }
+        app.buttons["dashboardSummary"].tap()
+        XCTAssertTrue(app.navigationBars["日ごとの記録"].waitForExistence(timeout: 5))
+        let details = app.descendants(matching: .any)["calendarDetails"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        app.buttons["前の月"].tap()
+        app.buttons["calendarDay-2"].tap()
+        XCTAssertTrue(details.exists)
+        back()
+        let weekday = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "studyDay-")).firstMatch
+        XCTAssertTrue(weekday.waitForExistence(timeout: 5))
+        weekday.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        back()
+        app.buttons["openStatisticsDetails"].tap()
+        XCTAssertTrue(app.navigationBars["学習の詳細"].waitForExistence(timeout: 5))
         app.segmentedControls["dashboardPeriod"].buttons["30日"].tap()
-        attach(app, name: "issue100-30-days")
-        func reveal(_ element: XCUIElement) {
-            for _ in 0..<12 where !element.isHittable { app.swipeUp(velocity: .slow) }
-            XCTAssertTrue(element.isHittable)
-        }
-        let growth = app.buttons["garden-花"]
-        reveal(growth)
-        attach(app, name: "issue100-growth")
-        growth.tap()
+        XCTAssertTrue(app.segmentedControls["dashboardPeriod"].buttons["30日"].isSelected)
+        back()
+        app.buttons["dashboardGarden"].tap()
+        app.buttons["garden-花"].tap()
+        scrollTo(app.buttons["gardenCards"], app: app)
         app.buttons["gardenCards"].tap()
         XCTAssertTrue(app.navigationBars["根拠のカード"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
-        let day = app.buttons["calendarDay-2"]
-        reveal(day); day.tap()
-        let details = app.descendants(matching: .any)["calendarDetails"].firstMatch
-        reveal(details)
-        attach(app, name: "issue100-calendar-selected")
-        let nextMonth = app.buttons["前の月"]
-        if !nextMonth.isHittable { app.swipeDown() }
-        nextMonth.tap()
-        attach(app, name: "issue100-calendar-previous-month")
-        let forecast = app.buttons["forecastDay-1"]
-        reveal(forecast); forecast.tap()
-        attach(app, name: "issue100-forecast-selected")
-        let period = app.segmentedControls["dashboardForecastPeriod"]
-        if !period.isHittable { app.swipeDown() }
-        period.buttons["次の30日間"].tap()
-        XCTAssertTrue(app.staticTexts["forecastSelection"].exists)
-        attach(app, name: "issue100-forecast-30-days")
+        back()
         let memory = app.buttons["openMemoryAnalysis"]
-        reveal(memory)
-        attach(app, name: "issue100-insights")
+        scrollTo(memory, app: app)
         memory.tap()
         XCTAssertTrue(app.navigationBars["記憶の状態"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
-        let more = app.buttons["openStatisticsDetails"]
-        reveal(more)
-        attach(app, name: "issue100-details-links")
-        more.tap()
-        XCTAssertTrue(app.navigationBars["学習の詳細"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
-        for _ in 0..<14 where !app.buttons["dashboardDeck"].isHittable { app.swipeDown(velocity: .fast) }
-        app.buttons["dashboardDeck"].tap()
-        let deck = app.buttons.matching(NSPredicate(format: "label == %@", "英語")).firstMatch
-        XCTAssertTrue(deck.waitForExistence(timeout: 5)); deck.tap()
-        XCTAssertTrue(app.buttons["dashboardTags"].waitForExistence(timeout: 5)); app.buttons["dashboardTags"].tap()
-        let tag = app.switches.containing(NSPredicate(format: "label CONTAINS %@", "重点")).firstMatch
-        XCTAssertTrue(tag.waitForExistence(timeout: 5)); tag.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        app.buttons["適用"].tap()
-        let applied = NSPredicate(format: "label CONTAINS %@", "重点")
-        expectation(for: applied, evaluatedWith: app.buttons["dashboardTags"])
-        waitForExpectations(timeout: 5)
-        XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 10))
-        attach(app, name: "issue100-filtered")
+        back()
+        back()
+        app.buttons["dashboardForecast"].tap()
+        let forecast = app.buttons["forecastDay-1"]
+        XCTAssertTrue(forecast.waitForExistence(timeout: 5))
+        forecast.tap()
+        app.segmentedControls["dashboardForecastPeriod"].buttons["次の30日間"].tap()
+        XCTAssertTrue(app.staticTexts["forecastSelection"].exists)
+        back()
+        scrollTo(app.buttons["dashboardAchievements"], app: app)
+        app.buttons["dashboardAchievements"].tap()
+        XCTAssertTrue(app.navigationBars["達成履歴"].waitForExistence(timeout: 5))
+        back()
+        app.buttons["typedAnswerHistory"].tap()
+        XCTAssertTrue(app.navigationBars["タイピング回答"].waitForExistence(timeout: 5))
     }
 
     func testDashboardDeckAndTagFilterSnapshot() {
         let app = XCUIApplication()
-        app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-dashboard", "-study-test-shortcut", "progress"]
+        app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-dashboard", "-study-test-shortcut", "progress", "-study-test-dark"]
         app.launch()
         XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 20))
+        app.buttons["dashboardScope"].tap()
         app.buttons["dashboardDeck"].tap()
         let deck = app.buttons.matching(NSPredicate(format: "label == %@", "英語")).firstMatch
         XCTAssertTrue(deck.waitForExistence(timeout: 5)); deck.tap()
@@ -222,8 +216,12 @@ final class QualityUITests: XCTestCase {
         app.buttons["適用"].tap()
         expectation(for: NSPredicate(format: "label CONTAINS %@", "重点"), evaluatedWith: app.buttons["dashboardTags"])
         waitForExpectations(timeout: 5)
+        app.buttons["applyDashboardScope"].tap()
         XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 10))
-        attach(app, name: "issue100-filtered")
+        XCTAssertTrue(app.buttons["dashboardScope"].label.contains("英語"))
+        XCTAssertTrue(app.buttons["dashboardScope"].label.contains("重点"))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "目標まで")).firstMatch.exists)
+        attach(app, name: "issue254-filtered-dark")
     }
 
     func testDashboardEmptyState() {
@@ -231,8 +229,9 @@ final class QualityUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-shortcut", "progress"]
         app.launch()
         XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["0"].firstMatch.exists)
-        attach(app, name: "issue100-empty")
+        XCTAssertTrue(app.staticTexts["todayAnswerCount"].label.contains("0回"))
+        XCTAssertTrue(app.staticTexts["学習すると、日ごとの枚数がここに表示されます。"].exists)
+        attach(app, name: "issue254-empty")
     }
 
     func testMemoryAnalysisOpensDistributionEvidence() {
@@ -240,6 +239,7 @@ final class QualityUITests: XCTestCase {
         app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-new-review-due", "-study-test-shortcut", "progress"]
         app.launch()
         XCTAssertTrue(app.buttons["dashboardSummary"].waitForExistence(timeout: 15))
+        app.buttons["dashboardGarden"].tap()
         let link = app.buttons["openMemoryAnalysis"]
         for _ in 0..<7 where !link.isHittable { app.swipeUp() }
         XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap()

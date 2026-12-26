@@ -158,6 +158,8 @@ final class StatisticsTests: XCTestCase {
             StatisticLog(cardID: UUID(), date: now.addingTimeInterval(1), grade: .easy, durationMs: 4000)
         ]
         let stats = StudyStatistics.calculate(logs: logs, retrievabilities: [], now: now, calendar: calendar, startHour: 4)
+        XCTAssertEqual(stats.days.prefix(2).map(\.cards), [1, 1])
+        XCTAssertEqual(stats.days.prefix(2).map(\.answerTime), ["1秒", "2秒"])
         XCTAssertEqual(stats.dashboardPeriods[7]?.cards, 1)
         XCTAssertEqual(stats.dashboardPeriods[7]?.answers, 2)
         XCTAssertEqual(stats.dashboardPeriods[30]?.cards, 2)
