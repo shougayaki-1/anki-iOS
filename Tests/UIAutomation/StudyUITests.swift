@@ -406,22 +406,52 @@ final class StudyUITests: XCTestCase {
     }
 
     func testDeckLearningOverrideSavesAndSurvivesRelaunch() {
-        let app = app()
-        create(app, question: "Deck settings", answer: "A")
+        let app = XCUIApplication()
+        app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-daily-widget"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["ライブラリ"].tap()
+        scrollTo(app.buttons["マイデッキの操作"], app: app)
         app.buttons["マイデッキの操作"].tap(); app.buttons["デッキを編集"].tap()
         let limit = app.switches["新規上限を指定"]
         scrollTo(limit, app: app); limit.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertEqual(limit.value as? String, "1")
+        editNumber(app, id: "deckNewLimit", text: "501")
+        XCTAssertTrue(app.staticTexts["deckNewLimitError"].exists)
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
+        app.buttons["deckNewLimitClear"].tap()
+        app.buttons["deckNewLimitDone"].tap()
+        XCTAssertTrue(app.staticTexts["deckNewLimitError"].exists)
+        app.buttons["deckNewLimitCancel"].tap()
+        XCTAssertTrue(app.buttons["保存"].isEnabled)
+        for value in ["0", "500", "200"] {
+            editNumber(app, id: "deckNewLimit", text: value)
+            XCTAssertTrue((app.textFields["deckNewLimit"].value as? String)?.contains(value) == true)
+        }
         let retention = app.switches["目標保持率を指定"]
         scrollTo(retention, app: app); retention.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertEqual(retention.value as? String, "1")
+        for value in ["80", "90", "97"] { editNumber(app, id: "deckRetention", text: value) }
         app.buttons["保存"].tap()
+        XCTAssertTrue(app.buttons["マイデッキの操作"].waitForExistence(timeout: 5))
+        app.launchArguments.removeAll { $0 == "-study-test-daily-widget" }
         app.terminate(); app.launch()
         app.tabBars.buttons["ライブラリ"].tap()
+        scrollTo(app.buttons["マイデッキの操作"], app: app)
         app.buttons["マイデッキの操作"].tap(); app.buttons["デッキを編集"].tap()
         XCTAssertEqual(app.switches["新規上限を指定"].value as? String, "1")
         XCTAssertEqual(app.switches["目標保持率を指定"].value as? String, "1")
-        XCTAssertTrue(app.staticTexts["新規上限：20枚／日"].exists)
+        XCTAssertTrue((app.textFields["deckNewLimit"].value as? String)?.contains("200") == true)
+        XCTAssertTrue((app.textFields["deckRetention"].value as? String)?.contains("97") == true)
+        for toggle in [limit, retention] {
+            scrollTo(toggle, app: app)
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertEqual(toggle.value as? String, "0")
+        }
+        app.buttons["cancelDeckEditor"].tap()
+        app.buttons["マイデッキの操作"].tap(); app.buttons["デッキを編集"].tap()
+        XCTAssertEqual(limit.value as? String, "1")
+        XCTAssertEqual(retention.value as? String, "1")
     }
 
     func testHomeResponseSettingPersistsAndStartsTyping() {
