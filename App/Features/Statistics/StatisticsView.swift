@@ -272,9 +272,9 @@ struct TypedAnswerSettingsView: View {
         }
         .navigationTitle("回答の保存設定")
         .onAppear(perform: loadPolicy)
-        .confirmationDialog("保存期間を変更しますか？", isPresented: Binding(
+        .alert("保存期間を変更しますか？", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
-        ), titleVisibility: .visible, presenting: pending) { preview in
+        ), presenting: pending) { preview in
             Button("\(preview.count)件を削除して変更", role: .destructive) { commit(preview) }
             Button("キャンセル", role: .cancel) { pending = nil }
         } message: { preview in
