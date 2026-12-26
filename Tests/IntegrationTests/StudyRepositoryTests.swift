@@ -2208,13 +2208,68 @@ extension StudyRepositoryTests {
         try repo.grade(.good, now: now)
         let cards = try repo.cards().map { ($0.id, $0.fsrsPayload) }, logIDs = try repo.logs().map(\.id)
         XCTAssertEqual(try repo.savedTypedAnswers(now: now.addingTimeInterval(7 * 86400)).count, 1)
-        try repo.updateTypedAnswerPolicy(TypedAnswerPolicy(enabled: false, retentionDays: 7), now: now.addingTimeInterval(8 * 86400))
-        XCTAssertTrue(try repo.savedTypedAnswers(now: now.addingTimeInterval(8 * 86400)).isEmpty)
+        let current = TypedAnswerPolicy(enabled: true, retentionDays: 30)
+        let shorter = TypedAnswerPolicy(enabled: true, retentionDays: 7)
+        let later = now.addingTimeInterval(8 * 86400)
+        let before = try BackupData.capture(repo).canonical()
+        XCTAssertEqual(try repo.previewTypedAnswerPolicy(from: current, to: shorter, now: now.addingTimeInterval(7 * 86400)).count, 0)
+        let preview = try repo.previewTypedAnswerPolicy(from: current, to: shorter, now: later)
+        XCTAssertEqual(preview.count, 1)
+        // Leaving the prompt without committing is read-only, even when a body would expire.
+        XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
+        XCTAssertThrowsError(try repo.updateTypedAnswerPolicy(shorter, now: later))
+        repo.save = { _ in throw Failure.save }
+        XCTAssertThrowsError(try repo.updateTypedAnswerPolicy(shorter, now: later, confirming: preview))
+        XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
+        repo.save = { try $0.save() }
+        let undo = try repo.session()?.undoLogID
+        let due = try repo.cards()[0].dueDate
+        try repo.updateTypedAnswerPolicy(shorter, now: later, confirming: preview)
+        XCTAssertEqual(try repo.options().typedAnswerPolicy, shorter)
+        XCTAssertTrue(try repo.savedTypedAnswerModels().isEmpty)
+        XCTAssertNotNil(undo)
+        XCTAssertEqual(try repo.session()?.undoLogID, undo)
+        XCTAssertEqual(try repo.cards()[0].dueDate, due)
         XCTAssertEqual(try repo.logs().map(\.id), logIDs)
         XCTAssertEqual(try repo.cards().first?.id, cards[0].0); XCTAssertEqual(try repo.cards().first?.fsrsPayload, cards[0].1)
         XCTAssertThrowsError(try repo.updateTypedAnswerPolicy(TypedAnswerPolicy(enabled: true, retentionDays: -1), now: now))
         try repo.deleteTypedAnswers() // Repeated deletion is safe.
         XCTAssertEqual(try repo.logs().map(\.id), logIDs)
+    }
+    func testTypedAnswerUnlimitedRetentionWhileDisabledRechecksExpiringIDs() throws {
+        let repo = try fixture()
+        let day: TimeInterval = 86400
+        try repo.updateTypedAnswerPolicy(.init(enabled: true, retentionDays: 0), now: now)
+        for index in 0..<2 {
+            let date = now.addingTimeInterval(Double(index) * day)
+            try create(repo, mode: .typing)
+            try repo.start(mode: .new, now: date)
+            try repo.updateDraft(text: "回答\(index)", revealed: true, now: date)
+            try repo.grade(.easy, now: date)
+        }
+        let off = TypedAnswerPolicy(enabled: false, retentionDays: 0)
+        let shorter = TypedAnswerPolicy(enabled: false, retentionDays: 30)
+        let later = now.addingTimeInterval(31 * day)
+        try repo.updateTypedAnswerPolicy(off, now: later)
+        let original = try repo.savedTypedAnswerModels().map(\.id)
+        XCTAssertEqual(original.count, 2)
+        let preview = try repo.previewTypedAnswerPolicy(from: off, to: shorter, now: later)
+        XCTAssertEqual(preview.count, 1)
+        XCTAssertThrowsError(try repo.previewTypedAnswerPolicy(from: off, to: .init(retentionDays: -1), now: later))
+        XCTAssertThrowsError(try repo.updateTypedAnswerPolicy(shorter, now: later.addingTimeInterval(1), confirming: preview))
+        XCTAssertEqual(try repo.savedTypedAnswerModels().map(\.id), original)
+        // Same count, different IDs: the other body just passed its cutoff.
+        try repo.deleteTypedAnswers(ids: [original[1]])
+        let next = later.addingTimeInterval(1)
+        XCTAssertThrowsError(try repo.updateTypedAnswerPolicy(shorter, now: next, confirming: preview))
+        XCTAssertEqual(try repo.options().typedAnswerPolicy, off)
+        XCTAssertEqual(try repo.savedTypedAnswerModels().map(\.id), [original[0]])
+        let updated = try repo.previewTypedAnswerPolicy(from: off, to: shorter, now: next)
+        XCTAssertEqual(updated.count, 1)
+        try repo.updateTypedAnswerPolicy(shorter, now: next, confirming: updated)
+        XCTAssertTrue(try repo.savedTypedAnswerModels().isEmpty)
+        XCTAssertEqual(try repo.previewTypedAnswerPolicy(from: shorter, to: off, now: next).count, 0)
+        XCTAssertEqual(try repo.logs().count, 2)
     }
     func testTypedAnswerMentalModeNeverStoresStaleDraftAndDeletionFailureKeepsAnswer() throws {
         let repo = try fixture(); try create(repo, mode: .typing)
