@@ -46,6 +46,9 @@ struct StudySessionProgressSnapshot: Codable, Equatable {
     // The original configured cap is retained for starting another set (0 = all).
     var reviewSetLimit: Int? = nil
     var customStudy: CustomStudyCondition? = nil
+    // Only one-tap starts may switch between review and new at the next boundary.
+    // Legacy sessions, widget launches and explicitly chosen modes retain their intent.
+    var followsRecommendation: Bool? = nil
 }
 
 enum SessionResponseMode: String, Codable, CaseIterable {

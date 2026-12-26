@@ -1094,6 +1094,7 @@ final class StudyRepositoryTests: XCTestCase {
         let legacy = try JSONDecoder().decode(StudySessionProgressSnapshot.self,
             from: Data(#"{"startSequence":0,"answerLimit":20}"#.utf8))
         XCTAssertNil(legacy.responseMode)
+        XCTAssertNil(legacy.followsRecommendation)
     }
 
     func testOrderingOverrideFiltersCandidatesAndFailedStartKeepsSession() throws {
@@ -2764,6 +2765,140 @@ extension StudyRepositoryTests {
         XCTAssertEqual(try repo.logs().map(\.cardID), expected)
     }
 
+    func testRecommendedContinuationPreservesScopeUndoAndActivityUntilNextSave() throws {
+        let seed = try dueReviewFixture(5)
+        let deck = try seed.decks()[0].id
+        let original = LearningScope(deckID: deck)
+        try seed.applyHomeScope(original)
+        for _ in 0..<3 { try create(seed) }
+        let other = try seed.createDeck(name: "Outside", now: now)
+        try seed.createNote(NoteInput(deckID: other, question: "Other", answer: "A"), now: now)
+        let store = try StudyStore(container: seed.context.container, clock: { self.now })
+        let repo = store.repository
+        store.changeSessionResponseMode(.typing)
+        store.startRecommended()
+        let oldID = try XCTUnwrap(repo.activitySessionID())
+        for _ in 0..<5 { store.draft(revealed: true); store.grade(.easy) }
+        XCTAssertEqual(store.review?.sessionProgressLabel, "今回 5 / 5枚")
+        XCTAssertNil(try repo.activitySnapshot(now: now, foreground: true))
+        XCTAssertEqual(store.review?.emptyState?.continuation?.title, "続ける（新規3枚）")
+        store.pause()
+        XCTAssertTrue(store.applyScope(LearningScope(deckID: other)))
+        store.changeSessionAnswerLimit(10)
+        store.changeSessionResponseMode(.mental)
+        store.resume()
+        let before = try BackupData.capture(repo).canonical()
+        let offer = try XCTUnwrap(store.review?.emptyState?.continuation)
+        XCTAssertEqual(offer.limit, 20)
+        store.refreshSessionBoundary()
+        XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
+        repo.save = { _ in throw Failure.save }
+        store.startAnotherSession(offer)
+        XCTAssertNotNil(store.failure)
+        XCTAssertEqual(try repo.activitySessionID(), oldID)
+        XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
+        XCTAssertEqual(store.review?.canUndo, true)
+        repo.save = { try $0.save() }
+        store.failure = nil
+        store.undo()
+        XCTAssertEqual(store.review?.sessionProgressLabel, "今回 4 / 5枚")
+        store.draft(revealed: true); store.grade(.easy)
+        let pending = try repo.pendingAchievementEvents().map(\.id)
+        let previousLogs = try repo.logs().map(\.id)
+        let next = try XCTUnwrap(store.review?.emptyState?.continuation)
+        store.startAnotherSession(next)
+        XCTAssertNil(store.failure)
+        let activity = try XCTUnwrap(repo.activitySnapshot(now: now, foreground: true))
+        XCTAssertNotEqual(activity.sessionID, oldID)
+        XCTAssertEqual(activity.state.mode, "新規")
+        XCTAssertEqual(activity.state.total, 20)
+        XCTAssertFalse(activity.state.fixedCards)
+        XCTAssertEqual(store.review?.card?.deckID, deck)
+        XCTAssertEqual(store.review?.scope, original)
+        XCTAssertEqual(store.review?.responseMode, .typing)
+        XCTAssertEqual(store.review?.sessionProgressLabel, "0回答 / 上限20回答")
+        XCTAssertEqual(store.review?.canUndo, false)
+        XCTAssertEqual(try repo.homeScope().deckID, other)
+        let first = try XCTUnwrap(store.review?.card?.cardID)
+        store.startAnotherSession(next) // Second tap from the previous screen.
+        XCTAssertEqual(try repo.session()?.cardID, first)
+        XCTAssertEqual(try repo.activitySessionID(), activity.sessionID)
+        XCTAssertEqual(try repo.pendingAchievementEvents().map(\.id), pending)
+        XCTAssertEqual(try repo.logs().map(\.id), previousLogs)
+        XCTAssertFalse(store.celebrationRequested)
+        store.draft(text: "保存した回答")
+        store.pause()
+        let reopened = try StudyStore(container: seed.context.container, clock: { self.now })
+        reopened.resume()
+        XCTAssertEqual(reopened.review?.typedDraft, "保存した回答")
+        XCTAssertEqual(reopened.review?.card?.cardID, first)
+        XCTAssertEqual(try reopened.repository.options().activeSessionProgress?.followsRecommendation, true)
+    }
+
+    func testContinuationRevalidatesShortReviewAndLimitsWithoutLosingUndo() throws {
+        let repo = try dueReviewFixture(1)
+        let deck = try repo.decks()[0].id
+        try create(repo)
+        try repo.start(mode: .review, followsRecommendation: true, now: now)
+        try revealAndGrade(repo, grade: .again, date: now)
+        let result = try XCTUnwrap(repo.presentation(now: now))
+        let oldOffer = try XCTUnwrap(result.emptyState?.continuation)
+        XCTAssertEqual(oldOffer.mode, .new)
+        let due = try XCTUnwrap(result.nextShortDue)
+        var settings = try repo.settings()
+        settings.dailyNewLimit = 0
+        try repo.updateSettings(settings)
+        let blocked = try XCTUnwrap(repo.presentation(now: now)?.emptyState)
+        XCTAssertNil(blocked.continuation)
+        XCTAssertTrue(blocked.suggestsSettings)
+        XCTAssertFalse(blocked.deckLimitReached)
+        let before = try BackupData.capture(repo).canonical()
+        XCTAssertThrowsError(try repo.startAnotherSession(now: now, expecting: oldOffer))
+        XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
+        settings.dailyNewLimit = 10
+        try repo.updateSettings(settings)
+        try repo.saveDeckLearning(DeckLearningOverride(deckID: deck, newLimit: 0))
+        XCTAssertEqual(try repo.presentation(now: now)?.emptyState?.deckLimitReached, true)
+        let dueResult = try XCTUnwrap(repo.presentation(now: due))
+        XCTAssertEqual(dueResult.sessionProgressLabel, "今回 1 / 1枚")
+        let review = try XCTUnwrap(dueResult.emptyState?.continuation)
+        XCTAssertEqual(review.mode, .review)
+        XCTAssertThrowsError(try repo.startAnotherSession(now: due, expecting: oldOffer))
+        XCTAssertTrue(try XCTUnwrap(repo.presentation(now: due)).canUndo)
+        let resumed = try repo.startAnotherSession(now: due, expecting: review)
+        XCTAssertEqual(resumed.mode, .review)
+        XCTAssertEqual(resumed.sessionProgressLabel, "今回 0 / 1枚")
+        XCTAssertEqual(try repo.logs().count, 1)
+    }
+
+    func testExplicitModesNeverSwitchAndRecommendedReviewKeepsOriginalCap() throws {
+        for mode in StudyMode.allCases {
+            let repo = try dueReviewFixture(1)
+            try create(repo)
+            try repo.start(mode: mode, answerLimit: 1, now: now)
+            try revealAndGrade(repo, grade: .easy, date: now)
+            let state = try XCTUnwrap(repo.presentation(now: now)?.emptyState)
+            if mode == .mixed {
+                XCTAssertEqual(state.continuation?.mode, .mixed)
+                XCTAssertEqual(try repo.startAnotherSession(now: now).mode, .mixed)
+            } else {
+                XCTAssertNil(state.continuation)
+                XCTAssertThrowsError(try repo.startAnotherSession(now: now))
+                XCTAssertTrue(try XCTUnwrap(repo.presentation(now: now)).canUndo)
+            }
+        }
+        let repo = try dueReviewFixture(3)
+        try create(repo)
+        try repo.start(mode: .review, answerLimit: 2, policy: .forgettingRisk, followsRecommendation: true, now: now)
+        for _ in 0..<2 { try revealAndGrade(repo, grade: .easy, date: now) }
+        let next = try XCTUnwrap(repo.presentation(now: now)?.emptyState?.continuation)
+        XCTAssertEqual(next.title, "続ける（復習1枚）")
+        XCTAssertEqual(next.policy, .traditional)
+        XCTAssertEqual(try repo.startAnotherSession(now: now).sessionProgressLabel, "今回 0 / 1枚")
+        try revealAndGrade(repo, grade: .easy, date: now)
+        XCTAssertEqual(try repo.startAnotherSession(now: now).sessionProgressLabel, "0回答 / 上限2回答")
+    }
+
     func testFixedReviewSetCountsAndCapsForBothPolicies() throws {
         for count in [0, 1, 5, 20, 200] {
             let repo = try dueReviewFixture(count)
@@ -2827,7 +2962,7 @@ extension StudyRepositoryTests {
 
     func testFixedReviewSetRollbackRestartBackupAndExclusions() async throws {
         let repo = try dueReviewFixture(5)
-        try repo.start(mode: .review, answerLimit: 0, now: now)
+        try repo.start(mode: .review, answerLimit: 0, followsRecommendation: true, now: now)
         let order = try XCTUnwrap(repo.options().activeSessionProgress?.reviewOrder)
         try repo.updateDraft(revealed: true, now: now)
         let before = try BackupData.capture(repo).canonical()
@@ -2853,6 +2988,7 @@ extension StudyRepositoryTests {
         try restored.initialize(now: now)
         try restored.resume(now: now)
         XCTAssertEqual(try restored.options().activeSessionProgress?.reviewOrder, order)
+        XCTAssertEqual(try restored.options().activeSessionProgress?.followsRecommendation, true)
         XCTAssertEqual(try restored.sessionProgress(), SessionAnswerProgress(answered: 1, limit: 5))
         XCTAssertEqual(try restored.session()?.cardID, order[1])
         // Late entrants must not grow this set. Removed/held/paused targets count as no answers.

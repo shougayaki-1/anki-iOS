@@ -285,14 +285,14 @@ final class StudyStore {
                 let tags = try repository.tags().map { TagItem(id: $0.id, name: $0.name) }
                 let settings = try repository.settings()
                 let answerLimit = try repository.options().sessionAnswerLimit ?? 20
-                let review = try repository.presentation(now: now, cards: cards)
+                let review = try repository.presentation(now: now, cards: cards, logs: logs)
                 // History scans and FSRS predictions belong to the statistics actor,
                 // never to the review/save/home reload path.
                 // Publish together only after all reads succeed.
                 self.decks = decks; self.tags = tags
                 self.sessionResponseMode = try repository.options().sessionResponseMode ?? .cardDefault
                 self.settings = settings; self.sessionAnswerLimit = answerLimit; self.review = review
-            } else { review = try repository.presentation(now: now, cards: cards) }
+            } else { review = try repository.presentation(now: now, cards: cards, logs: logs) }
             sessionStudyPaused = try repository.session()?.cardID.map { id in cards.first(where: { $0.id == id })?.studyPaused == true } ?? false
             applyPendingTypedDraft()
             if changed {
@@ -343,7 +343,7 @@ final class StudyStore {
                 cards = cached.cards
             } else { cards = try repository.queueCards() }
             // A waiting session only writes when a next card becomes available.
-            if try repository.advanceWaitingSession(now: now, cards: cards) {
+            if try repository.advanceWaitingSession(now: now, cards: cards, active: showingReview) {
                 review = try repository.presentation(now: now)
             }
 
@@ -475,7 +475,10 @@ final class StudyStore {
                 automaticSnapshotIfDue()
                 refreshHome(reconcileNotifications: true)
                 if selectedTab == 2 { refreshStatistics() }
-                if showingReview { refreshQueue() }
+                if showingReview {
+                    if review?.card == nil { refreshSessionBoundary() }
+                    else { refreshQueue() }
+                }
             }
         } catch { failure = error.localizedDescription }
     }
@@ -582,7 +585,7 @@ final class StudyStore {
             return
         }
         repository.recordPerformanceCounters("Recommended.beforeStart")
-        start(current.mode, policy: current.policy, at: referenceDate)
+        start(current.mode, policy: current.policy, followsRecommendation: true, at: referenceDate)
         repository.recordPerformanceCounters("Recommended.afterStart")
     }
     func completeSession(destination: Int = 0) {
@@ -598,8 +601,41 @@ final class StudyStore {
         do { try refreshStudy(changed: false) }
         catch { homeFailure = error.localizedDescription; failure = "学習は終了しましたが、ホームを更新できません。" }
     }
-    func startAnotherSession() {
-        if perform(metadata: false, changed: false, { try repository.startAnotherSession(now: clock()) }) { showingReview = true }
+    func startAnotherSession(_ next: StudyContinuation) {
+        guard showingReview, !sessionStudyPaused, !reviewRefreshFailed, review?.card == nil,
+              review?.emptyState?.continuation == next, flushTypedDraft() else { return }
+        repository.withStudyQueueReuse {
+            do {
+                // The first card is validated inside the same save as draft replacement.
+                // Do not close the cover, claim achievements or invalidate the old UI early.
+                review = try repository.startAnotherSession(now: clock(), expecting: next)
+                achievementNotice = nil
+                celebrationRequested = false
+                syncLiveActivity()
+            } catch StudyError.continuationChanged {
+                do { review = try repository.presentation(now: clock()) }
+                catch { reviewRefreshFailed = true }
+                failure = StudyError.continuationChanged.localizedDescription
+            } catch {
+                failure = "次の学習を開始できませんでした。現在の学習は保持しています。\n" + error.localizedDescription
+            }
+        }
+    }
+
+    // A timer can wake an existing waiting queue. A new session always requires a tap.
+    func refreshSessionBoundary() {
+        guard showingReview, review?.card == nil, !sessionStudyPaused else { return }
+        repository.withStudyQueueReuse {
+            do {
+                let now = clock()
+                if try repository.advanceWaitingSession(now: now, active: true) { syncLiveActivity() }
+                review = try repository.presentation(now: now)
+                reviewRefreshFailed = false
+            } catch {
+                reviewRefreshFailed = true
+                failure = error.localizedDescription
+            }
+        }
     }
 
     var isNewLimitReached: Bool {
@@ -646,7 +682,7 @@ final class StudyStore {
     func applyScope(_ value: LearningScope) -> Bool {
         perform(metadata: false, changed: false) { try repository.applyHomeScope(value) }
     }
-    func start(_ mode: StudyMode, policy: ReviewOrderPolicy = .traditional, at referenceDate: Date? = nil) {
+    func start(_ mode: StudyMode, policy: ReviewOrderPolicy = .traditional, followsRecommendation: Bool = false, at referenceDate: Date? = nil) {
         celebrationRequested = false
         repository.withStudyQueueReuse {
             let interval = PerformanceProbe.begin("Store.start")
@@ -654,7 +690,7 @@ final class StudyStore {
             if perform(metadata: false, changed: false, {
                 repository.recordPerformanceCounters("Start.beforeRepository")
                 defer { repository.recordPerformanceCounters("Start.afterRepository") }
-                try repository.start(mode: mode, scope: scope, policy: policy, now: referenceDate ?? clock())
+                try repository.start(mode: mode, scope: scope, policy: policy, followsRecommendation: followsRecommendation, now: referenceDate ?? clock())
             }) {
                 let publish = PerformanceProbe.begin("Store.showReview")
                 showingReview = true

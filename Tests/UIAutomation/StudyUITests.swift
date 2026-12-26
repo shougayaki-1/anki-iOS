@@ -57,6 +57,55 @@ final class StudyUITests: XCTestCase {
         app.terminate()
     }
 
+    func testRecommendedStudyContinuesInPlaceOrEndsWhenNoEligibleCards() {
+        for (scenario, count) in [("continue", 5), ("overCap", 2), ("zeroLimit", 1), ("wait", 1)] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-recommendation", scenario, "-study-test-reduce-motion"]
+            if scenario == "overCap" { app.launchArguments.append("-study-test-dark") }
+            app.launch()
+            let start = app.buttons["startRecommended"]
+            XCTAssertTrue(start.waitForExistence(timeout: 15))
+            XCTAssertTrue(start.label.contains("まず復習\(count)枚"))
+            start.tap()
+            for _ in 0..<count {
+                XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
+                app.buttons["revealAnswer"].tap()
+                app.buttons[scenario == "wait" ? "grade-1" : "grade-4"].tap()
+            }
+            XCTAssertTrue(app.staticTexts["reviewEmptyTitle"].waitForExistence(timeout: 10))
+            XCTAssertEqual(app.staticTexts["sessionProgress"].label, "今回 \(count) / \(count)枚")
+            XCTAssertTrue(app.buttons["undoReview"].isEnabled)
+            let next = app.buttons["startAnotherSession"]
+            let finish = app.buttons["finishReview"]
+            XCTAssertTrue(finish.isHittable)
+            if scenario == "continue" || scenario == "overCap" {
+                XCTAssertTrue(next.isHittable)
+                XCTAssertGreaterThanOrEqual(next.frame.height, 56)
+                XCTAssertEqual(next.label, scenario == "continue" ? "続ける（新規3枚）" : "続ける（復習1枚）")
+                attach(app, "Issue251-" + scenario)
+                if scenario == "continue" {
+                    app.buttons["pauseStudy"].tap()
+                    XCTAssertTrue(app.buttons["completeStudy"].waitForExistence(timeout: 10))
+                    app.terminate(); app.launch()
+                    app.buttons["completeStudy"].tap()
+                    XCTAssertTrue(next.waitForExistence(timeout: 10))
+                    XCTAssertTrue(app.buttons["undoReview"].isEnabled)
+                }
+                next.tap()
+                XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 10))
+                XCTAssertFalse(app.buttons["undoReview"].isEnabled)
+                XCTAssertEqual(app.staticTexts["sessionProgress"].label, scenario == "continue" ? "0回答 / 上限20回答" : "今回 0 / 1枚")
+                XCTAssertTrue(app.staticTexts["reviewQuestion"].label.contains(scenario == "continue" ? "次の新規" : "今日の復習"))
+            } else {
+                XCTAssertFalse(next.exists)
+                XCTAssertGreaterThanOrEqual(finish.frame.height, 56)
+                if scenario == "wait" { XCTAssertTrue(app.staticTexts["reviewNextShortDue"].exists) }
+                else { XCTAssertTrue(app.buttons["終了して新規上限を変更"].exists) }
+            }
+            app.terminate()
+        }
+    }
+
     func testFiveCardReviewFinishesWithFixedProgressForBothStartActions() {
         for action in ["start-review", "startRecommended"] {
             let app = XCUIApplication()
@@ -1369,11 +1418,7 @@ final class StudyUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(app.buttons["finishReview"].frame.width, app.frame.width * 0.8)
         XCTAssertGreaterThan(app.buttons["finishReview"].frame.minY, app.frame.height * 0.7)
         attach(app, "Issue37-complete")
-        let another = app.buttons["startAnotherSession"]
-        scrollTo(another, app: app)
-        another.tap()
-        XCTAssertTrue(app.alerts["処理を完了できませんでした"].waitForExistence(timeout: 5))
-        app.alerts.buttons["閉じる"].tap()
+        XCTAssertFalse(app.buttons["startAnotherSession"].exists)
         XCTAssertTrue(app.buttons["undoReview"].isEnabled)
         app.buttons["undoReview"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
