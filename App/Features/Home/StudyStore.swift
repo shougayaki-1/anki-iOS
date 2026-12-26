@@ -33,8 +33,20 @@ final class StudyStore {
     let storageLocation: StudyStorageLocation
     var snapshotPolicy = SnapshotPolicy()
     var snapshots: [LocalSnapshot] = []
-    var snapshotFailure: String?
-    var snapshotFailures = 0
+    private(set) var snapshotListFailure: String?
+    private(set) var snapshotPolicyFailure: String?
+    private var snapshotPolicySaveFailure: String?
+    private var snapshotCreationFailure: String?
+    private var automaticSnapshotFailure: String?
+    private var unreadableSnapshots = 0
+    private var invalidSnapshots: Set<UUID> = []
+    var snapshotFailure: String? {
+        let count = unreadableSnapshots + invalidSnapshots.count
+        return snapshotListFailure ?? snapshotPolicyFailure ?? snapshotPolicySaveFailure
+            ?? automaticSnapshotFailure ?? snapshotCreationFailure
+            ?? (count > 0 ? "\(count)件の復元ポイントを読み込めません。ほかの世代またはファイルを選んでください。" : nil)
+    }
+    func snapshotValidationFailed(_ entry: LocalSnapshot) -> Bool { invalidSnapshots.contains(entry.id) }
     var snapshotWorking = false
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     var localSnapshots: LocalSnapshots { LocalSnapshots(location: storageLocation) }
@@ -230,10 +242,9 @@ final class StudyStore {
         self.clock = clock
         self.storageLocation = storageLocation
         self.notifications = notifications ?? NotificationService()
-        do { snapshotPolicy = try localSnapshots.policy(); snapshots = try localSnapshots.list() }
-        catch { snapshotPolicy.enabled = false; snapshotFailure = error.localizedDescription }
         try repository.initialize(now: clock())
         scope = try repository.homeScope()
+        refreshSnapshots()
         try reload()
     }
 
@@ -406,23 +417,50 @@ final class StudyStore {
         refreshStatistics()
     }
     func refreshSnapshots() {
-        do { snapshots = try localSnapshots.list(); snapshotPolicy = try localSnapshots.policy() }
-        catch { snapshotFailure = error.localizedDescription }
+        let manager = localSnapshots
+        do {
+            snapshots = try manager.list()
+            invalidSnapshots.formIntersection(snapshots.map(\.id))
+            unreadableSnapshots = manager.unreadableCount(entries: snapshots)
+            snapshotListFailure = nil
+        } catch {
+            snapshotListFailure = "復元ポイントの一覧を読み込めません。\n" + error.localizedDescription
+        }
+        do {
+            snapshotPolicy = try manager.policy()
+            snapshotPolicyFailure = nil
+        } catch {
+            snapshotPolicy.enabled = false
+            snapshotPolicyFailure = "自動作成の設定を読み込めません。\n" + error.localizedDescription
+        }
+    }
+    func readSnapshot(_ entry: LocalSnapshot) async throws -> ValidatedBackup {
+        let manager = localSnapshots
+        do {
+            let result = try await Task.detached(priority: .utility) { try manager.read(entry) }.value
+            invalidSnapshots.remove(entry.id)
+            return result
+        } catch {
+            if snapshots.contains(entry) { invalidSnapshots.insert(entry.id) }
+            throw error
+        }
     }
     func setSnapshotPolicy(_ value: SnapshotPolicy) {
-        do { try localSnapshots.savePolicy(value); snapshotPolicy = value }
-        catch { snapshotFailure = error.localizedDescription }
+        guard value != snapshotPolicy, snapshotPolicyFailure == nil else { return }
+        do {
+            try localSnapshots.savePolicy(value)
+            snapshotPolicy = value
+            snapshotPolicySaveFailure = nil
+        } catch { snapshotPolicySaveFailure = "自動作成の設定を保存できません。\n" + error.localizedDescription }
     }
     func automaticSnapshotIfDue() {
-        guard snapshotTask == nil, !snapshotWorking,
+        guard snapshotTask == nil, !snapshotWorking, snapshotListFailure == nil, snapshotPolicyFailure == nil,
               localSnapshots.isDue(now: clock(), policy: snapshotPolicy, entries: snapshots) else { return }
         snapshotTask = Task { [weak self] in
             guard let self else { return }
             defer { snapshotTask = nil }
-            do { try await createSnapshot(kind: .automatic, reason: "起動・画面復帰") }
-            catch {
-                if !(error is CancellationError) { snapshotFailures += 1; snapshotFailure = error.localizedDescription }
-            }
+            // createSnapshot records any failure for the settings screen.
+            try? await createSnapshot(kind: .automatic, reason: "起動・画面復帰")
         }
     }
     /// Call before the mutation; a failed point aborts the operation, leaving the store untouched.
@@ -435,6 +473,21 @@ final class StudyStore {
         guard !snapshotWorking else { throw SnapshotBusyError() }
         snapshotWorking = true
         defer { snapshotWorking = false }
+        do {
+            try await writeSnapshot(kind: kind, reason: reason)
+            if kind == .automatic { automaticSnapshotFailure = nil }
+            else { snapshotCreationFailure = nil }
+            refreshSnapshots()
+        } catch {
+            if !(error is CancellationError) {
+                let message = "\(kind.title)の復元ポイントを作成できませんでした。\n" + error.localizedDescription
+                if kind == .automatic { automaticSnapshotFailure = message }
+                else { snapshotCreationFailure = message }
+            }
+            throw error
+        }
+    }
+    private func writeSnapshot(kind: SnapshotKind, reason: String) async throws {
         let now = clock(), manager = localSnapshots
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let bytes: Data
@@ -453,8 +506,6 @@ final class StudyStore {
         try Task.checkCancellation()
         let job = Task.detached(priority: .utility) { try manager.save(bytes, kind: kind, reason: reason, now: now) }
         _ = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
-        refreshSnapshots()
-        snapshotFailures = 0; snapshotFailure = nil
     }
 
     func sceneChanged(active: Bool) {
@@ -880,6 +931,17 @@ final class StudyStore {
             if perform(metadata: false, changed: false, { try repository.setSessionActive(false, now: clock()) }) { showingReview = false }
         }
     }
+    /// Both file and local restores must preserve the exact state being replaced.
+    func restoreWithRestorePoint(_ backup: ValidatedBackup) async throws -> BackupRestoreOutcome {
+        guard !snapshotWorking else { throw SnapshotBusyError() }
+        guard flushTypedDraft() else { throw StudyError.noSession }
+        let source = repository, revision = repository.mutationRevision
+        try await createRestorePoint("完全復元")
+        try Task.checkCancellation()
+        guard repository === source, source.mutationRevision == revision,
+              !source.context.hasChanges, pendingTypedDraft == nil else { throw RestoreSourceChanged() }
+        return try restoreBackup(backup)
+    }
     @discardableResult
     func restoreBackup(_ backup: ValidatedBackup) throws -> BackupRestoreOutcome {
         guard flushTypedDraft() else { throw StudyError.noSession }
@@ -951,4 +1013,8 @@ final class StudyStore {
 
 private struct SnapshotBusyError: LocalizedError {
     var errorDescription: String? { "バックアップを作成中です。完了後に再試行してください。変更は行っていません。" }
+}
+
+private struct RestoreSourceChanged: LocalizedError {
+    var errorDescription: String? { "復元ポイントの作成中に学習データが変わりました。置き換えずに中止しました。内容を確認し、もう一度お試しください。" }
 }

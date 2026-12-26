@@ -29,25 +29,44 @@ struct BackupView: View {
     @State private var document: BackupDocument?
     @State private var exporting = false
     @State private var importing = false
-    @State private var working = false
+    @State private var activity: String?
     @State private var selected: ValidatedBackup?
+    @State private var sourceName = ""
     @State private var confirmation = false
     @State private var failure: String?
     @State private var exportResult: BackupExportResult?
     @State private var restored: BackupRestoreOutcome?
-    private var busy: Bool { working || exporting || importing || store.snapshotWorking }
+    @State private var showingPoints = false
+    @State private var diskBytes: Int64?
+
+    private var busy: Bool { activity != nil || exporting || importing || store.snapshotWorking }
 
     var body: some View {
         NavigationStack {
             Group {
                 if let restored { restoreCompletion(restored) }
+                else if let selected { restorePreview(selected) }
                 else { backupForm }
             }
-            .navigationTitle("データとバックアップ")
+            .navigationTitle(selected == nil ? "データとバックアップ" : "復元内容の確認")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { store.refreshSnapshots() }
-            .toolbar { Button("閉じる") { dismiss() }.disabled(busy) }
-            .interactiveDismissDisabled(working)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if selected != nil {
+                        Button("キャンセル") { selected = nil; sourceName = "" }
+                            .accessibilityIdentifier("cancelRestorePreview")
+                            .disabled(busy)
+                    } else { Button("閉じる") { dismiss() }.disabled(busy) }
+                }
+            }
+            .interactiveDismissDisabled(busy)
+            .safeAreaInset(edge: .bottom) {
+                if let message = activity ?? (store.snapshotWorking ? "復元ポイントを作成中" : nil) {
+                    HStack { ProgressView(); Text(message) }
+                        .font(.subheadline).padding().frame(maxWidth: .infinity).background(.bar)
+                }
+            }
             .fileExporter(isPresented: $exporting, document: document, contentTypes: [.studyBackup],
                           defaultFilename: "Study-\(store.clock().formatted(.iso8601.year().month().day().dateSeparator(.dash)))") { outcome in
                 document = nil
@@ -57,119 +76,219 @@ struct BackupView: View {
                     store.haptics.play(.backupCompleted, mode: store.settings.hapticsMode)
                     UIAccessibility.post(notification: .announcement, argument: exportResult?.message)
                 case .failure(let error):
-                    if (error as NSError).code == NSUserCancelledError { exportResult = .cancelled }
-                    else { failure = error.localizedDescription }
+                    if (error as? CocoaError)?.code == .userCancelled { exportResult = .cancelled }
+                    else { failure = "書き出しを完了できませんでした。\n" + error.localizedDescription }
                 }
             } onCancellation: {
                 document = nil
                 exportResult = .cancelled
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.studyBackup, .zip]) { outcome in
-                do {
-                    let url = try outcome.get()
-                    working = true
-                    Task {
-                        defer { working = false }
-                        do { selected = try await BackupService.read(url) }
-                        catch { failure = error.localizedDescription }
-                    }
-                } catch { if (error as NSError).code != NSUserCancelledError { failure = error.localizedDescription } }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.studyBackup, .zip]) { result in
+                switch result {
+                case .success(let url):
+                    validate(name: url.lastPathComponent) { try await BackupService.read(url) }
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled { failure = error.localizedDescription }
+                }
             }
-            .confirmationDialog("既存データをすべて置換しますか？", isPresented: $confirmation, titleVisibility: .visible) {
+            .alert("現在のデータをすべて置き換えますか？", isPresented: $confirmation) {
+                Button("キャンセル", role: .cancel) {}
                 Button("置換して復元", role: .destructive) { restore() }.accessibilityIdentifier("confirmRestoreBackup")
-            } message: { Text("検証済みデータを新しい保存領域に書き込み、成功した場合だけ切り替えます。処理に失敗した場合は元のデータを保持します。") }
+            } message: {
+                Text("現在のカード・履歴・設定・メディアなどを置き換えます。直前の復元ポイントを作成し、新しい保存領域への復元に成功した場合だけ切り替えます。")
+            }
             .alert("バックアップ処理に失敗しました", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("閉じる", role: .cancel) { failure = nil }
             } message: { Text(failure ?? "") }
         }
     }
+
     private var backupForm: some View {
         Form {
-            Section("タイピング回答") {
-                NavigationLink("回答の保存設定") { TypedAnswerSettingsView(store: store) }
-                    .accessibilityIdentifier("typedAnswerSettings")
+            Section {
+                Button("完全バックアップを書き出す", systemImage: "square.and.arrow.up", action: export)
+                    .buttonStyle(PrimaryActionStyle())
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("exportBackup")
+            } header: { Text("機種変更・紛失への備え") } footer: {
+                Text("カード・学習履歴・FSRSの状態・設定・下書き・画像・音声などを1つの .studybackup に保存します。機種変更に備えて、保存先にはこのiPhoneの外を選んでください。")
             }
-            Section {
-                Toggle("自動バックアップ", isOn: Binding(get: { store.snapshotPolicy.enabled }, set: {
-                    var value = store.snapshotPolicy; value.enabled = $0; store.setSnapshotPolicy(value)
-                })).disabled(busy)
-                Picker("作成間隔", selection: Binding(get: { store.snapshotPolicy.intervalHours }, set: {
-                    var value = store.snapshotPolicy; value.intervalHours = $0; store.setSnapshotPolicy(value)
-                })) {
-                    ForEach([6, 12, 24, 48], id: \.self) { Text("\($0)時間").tag($0) }
-                }.disabled(busy)
-                if let last = store.snapshots.first(where: { $0.kind == .automatic }) {
-                    LabeledContent("前回の自動バックアップ", value: last.createdAt.formatted())
-                    LabeledContent("次の対象目安", value: last.createdAt.addingTimeInterval(store.snapshotPolicy.interval).formatted())
-                } else { Text("自動バックアップはまだありません") }
-                if let error = store.snapshotFailure, store.snapshotFailures != 1 {
-                    Text(error).font(.footnote).foregroundStyle(.orange)
-                }
-                Button("今の復元ポイントを作成") {
-                    working = true
-                    Task {
-                        defer { working = false }
-                        do { try await store.createSnapshot(kind: .manual, reason: "手動復元ポイント") }
-                        catch { failure = error.localizedDescription }
-                    }
-                }.disabled(busy)
-            } header: { Text("端末内の復元ポイント") } footer: {
-                Text("起動・画面復帰時に間隔を確認します。バックグラウンド実行は保証されません。画像・音声を含む正常な最大7世代・アーカイブ合計512MBを保存し、新しい世代が正常に保存された後に古い世代を削除します。変更前のポイントも保持枠を共有します。破損ファイル・移行前救済コピーは保持枠外です。端末故障・紛失には外部への書き出しが必要です。")
-            }
-            Section {
-                LabeledContent("使用容量", value: ByteCountFormatter.string(fromByteCount: store.localSnapshots.diskBytes, countStyle: .file))
-                ForEach(store.snapshots) { entry in
-                    Button {
-                        selected = nil; working = true
-                        let manager = store.localSnapshots
-                        Task {
-                            defer { working = false }
-                            do { selected = try await Task.detached(priority: .utility) { try manager.read(entry) }.value }
-                            catch { failure = "この世代を読み込めません。他の正常な世代または外部ファイルを選んでください。\n" + error.localizedDescription }
-                        }
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(entry.createdAt.formatted()).foregroundStyle(.primary)
-                            Text("\(entry.kind.title) · \(entry.reason)").font(.caption)
-                            Text("\(entry.decks)デッキ・\(entry.cards)カード · \(ByteCountFormatter.string(fromByteCount: Int64(entry.bytes), countStyle: .file))").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.disabled(busy)
-                }
-                if store.localSnapshots.unreadableCount(entries: store.snapshots) > 0 {
-                    Text("一覧情報を読み込めない世代があります。正常な世代は利用できます。破損ファイルは自動削除していません。").font(.footnote).foregroundStyle(.orange)
-                }
-            } header: { Text("保存済みの世代（選択して検証・確認）") }
-            Section {
-                Button("完全バックアップを書き出す", action: export).disabled(busy).accessibilityIdentifier("exportBackup")
-                Button("バックアップを選択") { document = nil; selected = nil; exportResult = nil; importing = true }
-                    .disabled(busy).accessibilityIdentifier("importBackup")
-                if working { ProgressView("データを処理しています") }
-            } footer: { Text("デッキ、タグ、全カード・FSRS状態、回答履歴、画像・音声、設定、下書きを1つの.studybackupファイルに保存します。書き出し先は自分で選択してください。") }
             if let exportResult {
                 Section {
                     Label(exportResult.message, systemImage: exportResult.icon)
                         .accessibilityIdentifier("backupResult")
                     if exportResult == .saved {
-                        Text("保存先はファイル画面で選択した場所です。端末の故障・紛失に備え、端末外でも安全に保管してください。").font(.footnote)
+                        Text("「ファイル」で選んだ場所に保存しました。端末の外でも開ける場所に保管してください。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-
             }
-            if let selected {
-                Section {
-                    LabeledContent("作成日時", value: selected.manifest.createdAt.formatted())
-                    LabeledContent("アプリバージョン", value: selected.manifest.appVersion)
-                    LabeledContent("デッキ", value: "\(selected.data.decks.count)")
-                    LabeledContent("ノート", value: "\(selected.data.notes.count)")
-                    LabeledContent("カード", value: "\(selected.data.cards.count)")
-                    LabeledContent("回答履歴", value: "\(selected.data.logs.count)")
-                    LabeledContent("メディア（画像・音声）", value: "\(selected.data.media.count)")
-                    Button("このバックアップで置換して復元", role: .destructive) { confirmation = true }
-                        .disabled(busy).accessibilityIdentifier("restoreBackup")
-                } header: { Text("検証済みのバックアップ") } footer: { Text("現在のデータ全体を置き換えます。ZIP構造・サイズ・チェックサム・参照関係は検証済みです。復元直前に現在の完全復元ポイントを作成します。作成に失敗した場合、復元は実行しません。") }
+            Section {
+                Button("ファイルから復元", systemImage: "doc.badge.arrow.up") {
+                    guard !busy else { return }
+                    exportResult = nil
+                    importing = true
+                }.accessibilityIdentifier("importBackup")
+            } footer: {
+                Text("ファイルを選ぶと、置き換える前に内容を確認できます。教材の共有用ファイル（.studydeck）はライブラリで取り込みます。")
+            }
+            Section {
+                if let error = store.snapshotFailure {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange)
+                        .accessibilityIdentifier("snapshotWarning")
+                    Button("一覧と設定を再読み込み") { store.refreshSnapshots() }
+                }
+                DisclosureGroup(isExpanded: $showingPoints) {
+                    pointControls
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("このiPhoneの復元ポイント")
+                        Text(pointStatus).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }.accessibilityIdentifier("localSnapshots")
+            } footer: {
+                Text("この端末だけに保存します。端末の故障・紛失には、完全バックアップの書き出しが必要です。")
+            }
+            Section("タイピング回答") {
+                NavigationLink("回答の保存設定") { TypedAnswerSettingsView(store: store) }
+                    .accessibilityIdentifier("typedAnswerSettings")
+            }
+        }
+        .disabled(busy)
+    }
+
+    private var pointStatus: String {
+        guard store.snapshotListFailure == nil else { return "一覧を要確認" }
+        let state = store.snapshotPolicyFailure != nil ? "自動作成を要確認" :
+            (store.snapshotPolicy.enabled ? "自動作成オン" : "自動作成オフ")
+        guard let last = store.snapshots.first else {
+            return store.snapshotFailure == nil ? "\(state)・未作成" : "\(state)・要確認"
+        }
+        let condition = store.snapshotValidationFailed(last) ? "・検証に失敗" : ""
+        return "\(last.createdAt.formatted())（\(last.kind.title)）\(condition)\n\(state)"
+    }
+
+    @ViewBuilder private var pointControls: some View {
+        if store.snapshotPolicyFailure == nil {
+            Toggle("自動作成", isOn: Binding(get: { store.snapshotPolicy.enabled }, set: {
+                var value = store.snapshotPolicy; value.enabled = $0; store.setSnapshotPolicy(value)
+            })).accessibilityIdentifier("automaticSnapshot")
+            if store.snapshotPolicy.enabled {
+                Picker("作成間隔", selection: Binding(get: { store.snapshotPolicy.intervalHours }, set: {
+                    var value = store.snapshotPolicy; value.intervalHours = $0; store.setSnapshotPolicy(value)
+                })) {
+                    ForEach([6, 12, 24, 48], id: \.self) { Text("\($0)時間").tag($0) }
+                }
+                if store.snapshotListFailure == nil {
+                    if let last = store.snapshots.first(where: { $0.kind == .automatic }) {
+                        if store.snapshotValidationFailed(last) {
+                            Label("前回の自動作成分は検証に失敗しました。", systemImage: "exclamationmark.triangle")
+                                .font(.footnote).foregroundStyle(.orange)
+                        } else {
+                            LabeledContent("前回の自動作成", value: last.createdAt.formatted())
+                        }
+                        LabeledContent("次の対象目安", value: last.createdAt.addingTimeInterval(store.snapshotPolicy.interval).formatted())
+                    } else { Text("自動作成の記録はありません").font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+        }
+        Button("今の復元ポイントを作成", action: createPoint)
+            .accessibilityIdentifier("createSnapshot")
+        if store.snapshotListFailure == nil {
+            LabeledContent("使用容量", value: diskBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "確認中")
+                .task(id: store.snapshots) {
+                    let manager = store.localSnapshots
+                    let bytes = await Task.detached(priority: .utility) { manager.diskBytes }.value
+                    if !Task.isCancelled { diskBytes = bytes }
+                }
+            if !store.snapshots.isEmpty {
+                Text("保存済みの世代を選ぶと、内容を検証します。").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(store.snapshots) { entry in
+                Button {
+                    validate(name: "このiPhoneの復元ポイント（\(entry.kind.title)）") {
+                        try await store.readSnapshot(entry)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.createdAt.formatted()).foregroundStyle(.primary)
+                        if store.snapshotValidationFailed(entry) {
+                            Label("検証に失敗・タップで再検証", systemImage: "exclamationmark.triangle")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
+                        Text("\(entry.kind.title) · \(entry.reason)").font(.caption)
+                        Text("\(entry.decks)デッキ・\(entry.cards)カード · \(ByteCountFormatter.string(fromByteCount: Int64(entry.bytes), countStyle: .file))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.accessibilityIdentifier("snapshot-\(entry.id.uuidString)")
+            }
+        }
+        Text("起動・画面復帰時に間隔を確認します。バックグラウンドでの作成は保証されません。画像・音声を含めて最大7世代、合計512MBまで保存します。変更前のポイントもこの枠に含み、新しい世代を保存できた後に古い世代を削除します。一覧情報を読めない世代・移行前の救済コピーは枠外です。")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    private func restorePreview(_ backup: ValidatedBackup) -> some View {
+        Form {
+            Section {
+                Label("検証済みのバックアップ", systemImage: "checkmark.shield")
+                    .accessibilityIdentifier("verifiedBackup")
+                Text(sourceName).font(.subheadline).foregroundStyle(.secondary)
+                LabeledContent("作成日時", value: backup.manifest.createdAt.formatted())
+                LabeledContent("アプリバージョン", value: backup.manifest.appVersion)
+            } footer: {
+                Text("ZIP構造・サイズ・チェックサム・データの参照関係を確認しました。現在のデータはまだ変更していません。")
+            }
+            Section("復元する内容") {
+                LabeledContent("デッキ", value: "\(backup.data.decks.count)")
+                LabeledContent("ノート", value: "\(backup.data.notes.count)")
+                LabeledContent("カード", value: "\(backup.data.cards.count)")
+                LabeledContent("回答履歴", value: "\(backup.data.logs.count)")
+                LabeledContent("メディア（画像・音声）", value: "\(backup.data.media.count)")
+            }
+            Section {
+                Text("現在のカード・履歴・設定・下書きなどをすべて置き換えます。直前の復元ポイントを作成できなければ復元を中止します。")
+                    .font(.subheadline)
+                Button("このバックアップで置換して復元", role: .destructive) {
+                    guard !busy else { return }
+                    confirmation = true
+                }.accessibilityIdentifier("restoreBackup")
+            }
+        }
+        .disabled(busy)
+    }
+
+    private func validate(name: String, read: @escaping @MainActor () async throws -> ValidatedBackup) {
+        // Returning from Files can start an automatic snapshot. Read the selected
+        // file now and keep replacement disabled until the snapshot has finished.
+        guard activity == nil, !exporting, selected == nil, restored == nil else { return }
+        exportResult = nil
+        activity = "バックアップを検証中"
+        Task {
+            defer { activity = nil }
+            do {
+                let backup = try await read()
+                sourceName = name
+                selected = backup
+            } catch {
+                failure = "データは変更していません。別の世代またはファイルを選んでください。\n" + error.localizedDescription
             }
         }
     }
+
+    private func createPoint() {
+        guard !busy else { return }
+        activity = "復元ポイントを作成中"
+        Task {
+            defer { activity = nil }
+            do { try await store.createSnapshot(kind: .manual, reason: "手動復元ポイント") }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+
     private func restoreCompletion(_ outcome: BackupRestoreOutcome) -> some View {
         ScrollView {
             VStack(spacing: 24) {
@@ -194,10 +313,10 @@ struct BackupView: View {
     }
     private func export() {
         guard !busy else { return }
-        working = true
+        activity = "完全バックアップを準備中"
         selected = nil; document = nil; exportResult = nil
         Task {
-            defer { working = false }
+            defer { activity = nil }
             do {
                 let bytes = try await BackupService.export(repository: store.repository, now: store.clock(),
                                                            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
@@ -207,14 +326,12 @@ struct BackupView: View {
     }
     private func restore() {
         guard !busy, restored == nil, let selected else { return }
-        working = true
+        activity = "復元ポイントを作成して復元中"
         Task {
-            defer { working = false }
+            defer { activity = nil }
             await Task.yield()
             do {
-                try await store.createRestorePoint("完全復元")
-                try Task.checkCancellation()
-                let outcome = try store.restoreBackup(selected)
+                let outcome = try await store.restoreWithRestorePoint(selected)
                 self.selected = nil; document = nil; exportResult = nil
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { restored = outcome }
                 store.haptics.play(.backupCompleted, mode: store.settings.hapticsMode)

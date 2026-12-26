@@ -197,14 +197,20 @@ final class OperationsUITests: XCTestCase {
         #endif
     }
     func testNativeBackupExportAndImportPicker() {
-        let app = launch(); create(app)
+        let app = XCUIApplication()
+        app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-daily-widget"]
+        app.launch()
+        XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 15))
         let filename = "Study-UITest-\(UUID().uuidString.prefix(12))"
         tab(app, "ホーム").tap(); app.buttons["startRecommended"].tap()
         XCTAssertTrue(app.buttons["revealAnswer"].waitForExistence(timeout: 5))
         app.buttons["revealAnswer"].tap(); app.buttons["grade-4"].tap(); app.buttons["pauseStudy"].tap()
         tab(app, "設定").tap()
         let open = app.buttons["openBackup"]; scrollTo(open, in: app); open.tap()
-        app.buttons["exportBackup"].tap()
+        let export = app.buttons["exportBackup"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        XCTAssertTrue(export.isHittable)
+        export.tap()
         XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 10))
         let cancel = app.buttons["キャンセル"].exists ? app.buttons["キャンセル"] : app.buttons["Cancel"]
         if cancel.exists { cancel.tap() }
@@ -246,7 +252,10 @@ final class OperationsUITests: XCTestCase {
         XCTAssertTrue(backupFile.waitForExistence(timeout: 15))
         backupFile.tap()
         let restore = app.buttons["restoreBackup"]; scrollTo(restore, in: app); XCTAssertTrue(restore.exists); restore.tap()
-        app.buttons["confirmRestoreBackup"].firstMatch.tap()
+        app.alerts.firstMatch.buttons["キャンセル"].tap()
+        XCTAssertTrue(restore.isEnabled)
+        restore.tap()
+        app.alerts.firstMatch.buttons["置換して復元"].tap()
         XCTAssertTrue(result.waitForExistence(timeout: 10)); XCTAssertTrue(result.label.contains("復元が完了しました"))
         XCTAssertTrue(app.staticTexts["restoredBackupCounts"].label.contains("1カード"))
         XCTAssertFalse(app.buttons["restoreBackup"].exists)
@@ -255,10 +264,14 @@ final class OperationsUITests: XCTestCase {
         XCTAssertTrue(tab(app, "ホーム").waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["exportBackup"].exists)
         XCTAssertTrue(tab(app, "ホーム").isSelected)
+        app.launchArguments.removeAll { $0 == "-study-test-daily-widget" }
         app.terminate(); app.launch()
         XCTAssertTrue(tab(app, "記録").waitForExistence(timeout: 15)); tab(app, "記録").tap()
         XCTAssertTrue(app.staticTexts["todayAnswerCount"].label.contains("1回"))
-        tab(app, "ライブラリ").tap(); XCTAssertTrue(app.staticTexts["Backup question"].exists)
+        tab(app, "ライブラリ").tap()
+        let deck = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'libraryDeck-'")).firstMatch
+        if deck.waitForExistence(timeout: 5), deck.value as? String == "折り畳み中" { deck.tap() }
+        XCTAssertTrue(app.staticTexts["What does recall mean?"].waitForExistence(timeout: 5))
     }
 }
 
