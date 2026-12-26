@@ -219,6 +219,7 @@ final class LibraryRepositoryTests: XCTestCase {
         try repo.saveEditorDraft(key: "edit:\(note.uuidString)", input: NoteInput(deckID: deck, question: "未保存の本文", answer: "下書き", tagNames: ["Old", "Draft only"]), now: now)
         let move = try repo.previewBulkEdit(cardIDs: selected, action: .move(destination))
         XCTAssertEqual(move.selectedCount, 1); XCTAssertEqual(move.cards.count, 2); XCTAssertEqual(move.changedNotes.count, 1)
+        XCTAssertEqual(move.targetCount, 2); XCTAssertEqual(move.additionalCount, 1)
         _ = try repo.applyBulkEdit(move, now: now.addingTimeInterval(1))
         _ = try repo.applyBulkEdit(repo.previewBulkEdit(cardIDs: selected, action: .addTags([" 日本 ", "日本", "old", "NEW", "new"])), now: now.addingTimeInterval(2))
         let old = try XCTUnwrap(repo.tags().first { $0.name == "Old" }?.id)
@@ -250,6 +251,8 @@ final class LibraryRepositoryTests: XCTestCase {
         let selected = Set([try XCTUnwrap(repo.cards().first?.id)])
         let preview = try repo.previewBulkEdit(cardIDs: selected, action: .suspended(true))
         XCTAssertEqual(preview.cards.count, 2); XCTAssertEqual(preview.changedCount, 1)
+        XCTAssertEqual(preview.targetCount, 1); XCTAssertEqual(preview.additionalCount, 0)
+        XCTAssertEqual(preview.rows.map(\.cardCount), [1]); XCTAssertEqual(preview.changedCards, selected)
         _ = try repo.applyBulkEdit(preview, now: now)
         XCTAssertEqual(try repo.cards().filter(\.isSuspended).count, 1)
         let noop = try repo.previewBulkEdit(cardIDs: selected, action: .suspended(true))
@@ -259,6 +262,37 @@ final class LibraryRepositoryTests: XCTestCase {
         _ = try repo.applyBulkEdit(repo.previewBulkEdit(cardIDs: selected, action: .suspended(false)), now: now)
         XCTAssertFalse(try repo.cards().contains(where: \.isSuspended))
     }
+    func testPartialClozeSelectionAndDeletionVerifyActualSiblingIDs() async throws {
+        let repo = try fixture(), deck = try repo.decks()[0].id
+        let original = try repo.createNote(NoteInput(deckID: deck, kind: .cloze,
+            question: "{{c1::A::Focus}} {{c2::B}} {{c3::C}}", answer: ""), now: now)
+        let other = try repo.createNote(NoteInput(deckID: deck, question: "D", answer: "E"), now: now)
+        let variants = try repo.siblingVariants(noteID: original)
+        XCTAssertEqual(variants.count, 3)
+        let found = try await LibraryReader(container: repo.context.container).search("Focus", revision: 1, deckIDs: nil)
+        XCTAssertEqual(found.cardIDs, [try XCTUnwrap(variants["cloze:1"])])
+        let suspend = try repo.previewBulkEdit(cardIDs: found.cardIDs, action: .suspended(true))
+        XCTAssertEqual(suspend.targetCount, 1); XCTAssertEqual(suspend.changedCards, found.cardIDs)
+        XCTAssertEqual(suspend.rows.map(\.cardCount), [1])
+        let delete = try repo.previewBulkEdit(cardIDs: found.cardIDs, action: .deleteNotes)
+        XCTAssertEqual(delete.targetCount, 3); XCTAssertEqual(delete.additionalCount, 2)
+        XCTAssertEqual(delete.changedCards, Set(variants.values))
+        XCTAssertEqual(delete.rows.map(\.cardCount), [3])
+        try repo.updateNote(id: original, input: NoteInput(deckID: deck, kind: .cloze,
+            question: "{{c1::A}} {{c2::B}} {{c4::D}}", answer: ""), now: now)
+        let before = try BackupData.capture(repo).canonical()
+        XCTAssertThrowsError(try repo.deleteNote(id: original, expectedCardIDs: Set(variants.values)))
+        XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
+        let current = Set(try repo.siblingVariants(noteID: original).values)
+        repo.save = { _ in throw Failure.save }
+        XCTAssertThrowsError(try repo.deleteNote(id: original, expectedCardIDs: current))
+        XCTAssertEqual(try BackupData.capture(repo).canonical(), before)
+        repo.save = { try $0.save() }
+        try repo.deleteNote(id: original, expectedCardIDs: current)
+        XCTAssertEqual(try repo.notes().map(\.id), [other])
+        XCTAssertEqual(try repo.cards().map(\.noteID), [other])
+    }
+
     func testBulkEmptyMissingStaleContentDraftAndNewSiblingRejectWithoutPartialSuccess() throws {
         let repo = try fixture(), deck = try repo.decks()[0].id
         let note = try repo.createNote(NoteInput(deckID: deck, question: "Q", answer: "A"), now: now)
@@ -1005,7 +1039,7 @@ extension LibraryRepositoryTests {
                 cardRow: LibraryCardRow(card: target, index: index, flag: flag),
                 isEditing: editing, hasSearch: searching, isSelected: selected,
                 isPartiallySelected: partial, savedExpansion: .constant(""), selection: .constant([]),
-                deckSheet: .constant(nil), exportRequest: .constant(nil))
+                librarySheet: .constant(nil), exportRequest: .constant(nil))
         }
         let original = noteView()
         XCTAssertEqual(original, noteView(), "Rebuilt input with the same presentation can skip body")
@@ -1026,7 +1060,7 @@ extension LibraryRepositoryTests {
                 store: store, cardRow: nil, isEditing: false, hasSearch: false,
                 isSelected: false, isPartiallySelected: false,
                 savedExpansion: .constant(""), selection: .constant([]),
-                deckSheet: .constant(nil), exportRequest: .constant(nil))
+                librarySheet: .constant(nil), exportRequest: .constant(nil))
         }
         XCTAssertEqual(deckView(), deckView())
         XCTAssertNotEqual(deckView(), deckView(name: "Renamed"))

@@ -1383,7 +1383,7 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[editedQuestion].waitForExistence(timeout: 5))
         XCTAssertEqual(due.label, savedDue)
         app.swipeUp()
-        app.buttons["カードを削除"].tap(); app.buttons["削除"].tap()
+        scrollTo(app.buttons["deleteNote"], app: app); app.buttons["deleteNote"].tap(); app.buttons["削除"].tap()
         XCTAssertTrue(app.buttons["addNote"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[editedQuestion].exists)
     }
@@ -1556,9 +1556,11 @@ extension StudyUITests {
         let state = app.descendants(matching: .any)["noteState"]
         scrollTo(state, app: app)
         XCTAssertTrue(app.staticTexts["未学習"].exists || state.label.contains("未学習") || (state.value as? String ?? "").contains("未学習"))
-        let suspension = app.switches["学習を一時停止"]
+        XCTAssertTrue(app.buttons["noteSiblingPicker"].exists)
+        let suspension = app.switches["suspendNoteCard"]
         scrollTo(suspension, app: app)
         suspension.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        scrollTo(app.staticTexts["noteAvailability"], app: app)
         XCTAssertTrue(app.staticTexts["noteAvailability"].label.contains("停止中"))
         attach(app, "Issue38-Japanese-state-and-suspension")
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -1571,8 +1573,9 @@ extension StudyUITests {
         XCTAssertTrue(app.staticTexts["libraryFilteredCounts"].label.contains("1ノート / 2枚"))
         if app.buttons["キャンセル"].exists { app.buttons["キャンセル"].tap() }
         app.staticTexts["Counts question"].firstMatch.tap()
-        let delete = app.buttons["カードを削除"]
+        let delete = app.buttons["deleteNote"]
         scrollTo(delete, app: app)
+        XCTAssertTrue(delete.label.contains("カード2枚"))
         delete.tap()
         app.buttons["削除"].firstMatch.tap()
         scrollTo(total, app: app)

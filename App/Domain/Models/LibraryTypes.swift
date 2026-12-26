@@ -404,6 +404,13 @@ struct BulkEditPreview {
     let changedNotes: Set<UUID>, changedCards: Set<UUID>
     let detail: String
     var selectedCount: Int { selection.count }
+    // cards also retains unselected siblings to detect conflicting edits. Those
+    // siblings are never suspension targets, even when the preview tracks them.
+    var targetCount: Int {
+        if case .suspended = action { return selectedCount }
+        return cards.count
+    }
+    var additionalCount: Int { targetCount - selectedCount }
     var changedCount: Int { changedCards.count }
 }
 
