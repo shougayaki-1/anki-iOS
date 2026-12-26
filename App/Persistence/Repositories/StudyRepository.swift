@@ -643,7 +643,7 @@ final class StudyRepository {
 
     func activitySnapshot(now: Date, foreground: Bool) throws -> StudyActivitySnapshot? {
         guard let draft = try session(), let id = try activitySessionID(),
-              let display = try presentation(now: now), let progress = display.sessionProgress,
+              let display = try presentation(now: now, includeContinuation: false), let progress = display.sessionProgress,
               !progress.isComplete, display.emptyState?.reason != .complete else { return nil }
         let fixed = try options().activeSessionProgress?.reviewSetLimit != nil
         return StudyActivitySnapshot(sessionID: id, state: StudyActivityState(
@@ -655,83 +655,137 @@ final class StudyRepository {
     // Read-only cached payloads; no additional card/history fetch per candidate.
     func widgetRankingPayloads() -> [UUID: Data] { queueStates.mapValues(\.payload) }
 
-    func start(mode: StudyMode, scope: LearningScope = LearningScope(), answerLimit: Int? = nil, responseMode: SessionResponseMode? = nil, policy: ReviewOrderPolicy = .traditional, customStudy: CustomStudyCondition? = nil, customCardIDs: [UUID]? = nil, preferredCardID: UUID? = nil, now: Date) throws {
+    // Build the queue and its preview from a single, scoped snapshot. The view
+    // stores only the offer and never the next set of cards or a second draft.
+    private struct SessionPool {
+        let scope: LearningScope
+        let response: SessionResponseMode
+        let cards: [QueueCard]
+        let eligible: [QueueCard]
+        let settings: StudySettings
+        let logs: [QueueLog]
+        let now: Date
+    }
+
+    private func sessionPool(scope: LearningScope, response: SessionResponseMode, now: Date) throws -> SessionPool {
+        let cards = try queueCards(), settings = try settings()
+        let eligible = try responseEligibleCards(scopedQueueCards(scope, cards: cards), mode: response)
+        return SessionPool(scope: scope, response: response, cards: cards, eligible: eligible,
+                           settings: settings, logs: try todayQueueLogs(cards: cards, settings: settings, now: now),
+                           now: now)
+    }
+
+    func start(mode: StudyMode, scope: LearningScope = LearningScope(), answerLimit: Int? = nil, responseMode: SessionResponseMode? = nil, policy: ReviewOrderPolicy = .traditional, customStudy: CustomStudyCondition? = nil, customCardIDs: [UUID]? = nil, preferredCardID: UUID? = nil, followsRecommendation: Bool = false, now: Date) throws {
         let interval = PerformanceProbe.begin("Repository.start")
         defer { PerformanceProbe.end(interval) }
         try transaction {
-            let currentOptions = try options()
-            guard currentOptions.customPractice == nil else { throw CustomStudyError.sessionActive }
-            if customStudy == nil, currentOptions.activeSessionProgress?.customStudy != nil, try session() != nil {
+            let current = try options()
+            guard current.customPractice == nil else { throw CustomStudyError.sessionActive }
+            let existing = try session()
+            if existing != nil, followsRecommendation || (customStudy == nil && current.activeSessionProgress?.customStudy != nil) {
                 throw CustomStudyError.sessionActive
             }
-            let normalized = try normalizedScope(customStudy?.scope ?? scope)
-            let selectedResponse = try customStudy != nil ? SessionResponseMode.cardDefault : (responseMode ?? options().sessionResponseMode ?? .cardDefault)
-            let cards = try queueCards(), settings = try settings()
-            let rankingScheduler = policy == .forgettingRisk ? try? ReviewScheduler(parameters: optimizationState().activeParameters) : nil
-            let normalAvailable = try ReviewQueueBuilder(calendar: calendar).queue(
-                cards: responseEligibleCards(scopedQueueCards(normalized, cards: cards), mode: selectedResponse), logs: todayQueueLogs(cards: cards, settings: settings, now: now), settings: settings,
-                mode: mode, touched: [], reviewStreak: 0, now: now, policy: policy,
-                retrievability: { id in
-                    guard let scheduler = rankingScheduler, let prediction = self.queueStates[id]?.prediction,
-                          prediction.canRankReview else { self.reviewRankingFailureCount += 1; return nil }
-                    let value = scheduler.retrievability(prediction, now: now)
-                    guard value.isFinite, (0...1).contains(value) else { self.reviewRankingFailureCount += 1; return nil }
-                    return value
-                })
-            var available: [UUID]
             if let customStudy {
                 guard customStudy.official, mode == .review else { throw StudyError.invalidContent }
-                let existing = try session(), existingCustom = try options().activeSessionProgress?.customStudy
-                if let existing, existing.cardID != nil || existingCustom == nil { throw CustomStudyError.sessionActive }
-                available = try customStudyPreview(customStudy, preferredIDs: customCardIDs, now: now).cardIDs
-            } else { available = normalAvailable }
-            // Check before replacing an interrupted draft, even if home counts were stale.
-            guard !available.isEmpty else {
-                if selectedResponse == .ordering { throw StudyError.noOrderingCards }
-                throw StudyError.noAvailableCards
+                if let existing, existing.cardID != nil || current.activeSessionProgress?.customStudy == nil { throw CustomStudyError.sessionActive }
             }
-            if let preferredCardID {
-                guard available.contains(preferredCardID) else { throw StudyError.noAvailableCards }
-                // The first displayed card must also belong to the frozen review
-                // set. Keep its cap and all other candidates' relative order.
-                if mode == .review {
-                    available.removeAll { $0 == preferredCardID }
-                    available.insert(preferredCardID, at: 0)
-                }
-            }
-            if let existing = try session() { context.delete(existing) }
-            try setScopeInTransaction(normalized)
-            let draft = SessionDraft(mode: mode, now: now)
-            context.insert(draft)
-            var saved = try options()
-            let limit = customStudy?.limit ?? answerLimit ?? saved.sessionAnswerLimit ?? 20
-            guard limit >= 0 && limit <= 500 else { throw StudyError.invalidContent }
-            saved.activeSessionProgress = StudySessionProgressSnapshot(
-                startSequence: try lastReviewSequence(), answerLimit: mode == .review ? (limit == 0 ? available.count : min(limit, available.count)) : limit, responseMode: selectedResponse,
-                initialEligibleCount: available.count, reviewOrderPolicy: policy,
-                reviewOrder: mode == .review ? Array(available.prefix(limit == 0 ? available.count : limit)) : (policy == .forgettingRisk ? available : nil),
-                reviewSetLimit: mode == .review ? limit : nil, customStudy: customStudy)
-            if let row = try context.fetch(FetchDescriptor<ExtraPreferences>()).first {
-                row.payload = try JSONEncoder().encode(saved)
-            } else { context.insert(try ExtraPreferences(options: saved)) }
-            // The validated queue already uses the new session's scope, mode,
-            // response and timestamp. No card/log mutation occurred in between.
-            try selectCard(preferredCardID ?? available.first, draft: draft, now: now)
+            let normalized = try normalizedScope(customStudy?.scope ?? scope)
+            let response = customStudy != nil ? SessionResponseMode.cardDefault : (responseMode ?? current.sessionResponseMode ?? .cardDefault)
+            let pool = try sessionPool(scope: normalized, response: response, now: now)
+            let customIDs = try customStudy.map { try customStudyPreview($0, preferredIDs: customCardIDs, now: now).cardIDs }
+            try activateSession(pool, mode: mode, limit: customStudy?.limit ?? answerLimit ?? current.sessionAnswerLimit ?? 20,
+                                policy: policy, preferredCardID: preferredCardID, customStudy: customStudy, customIDs: customIDs,
+                                followsRecommendation: followsRecommendation && mode != .mixed && preferredCardID == nil && customStudy == nil)
         }
     }
-    func startAnotherSession(now: Date) throws {
-        guard let draft = try session(), draft.cardID == nil,
-              let mode = StudyMode(rawValue: draft.mode) else { throw StudyError.noSession }
-        let originalScope = try scope()
-        let progress = try options().activeSessionProgress
-        let limit = progress?.reviewSetLimit ?? progress?.answerLimit
-        // start validates candidates before replacing anything and rolls back a
-        // failed save, so an empty/failed restart retains the final Undo.
-        if let condition = progress?.customStudy {
-            try start(mode: .review, scope: condition.scope, customStudy: condition, now: now)
-            return
+
+    private func activateSession(_ pool: SessionPool, mode: StudyMode, limit: Int, policy: ReviewOrderPolicy,
+                                 preferredCardID: UUID? = nil, customStudy: CustomStudyCondition?, customIDs: [UUID]?,
+                                 followsRecommendation: Bool) throws {
+        guard (0...500).contains(limit) else { throw StudyError.invalidContent }
+        let rankingScheduler = policy == .forgettingRisk ? try? ReviewScheduler(parameters: optimizationState().activeParameters) : nil
+        var available = customIDs ?? ReviewQueueBuilder(calendar: calendar).queue(
+            cards: pool.eligible, logs: pool.logs, settings: pool.settings, mode: mode,
+            touched: [], reviewStreak: 0, now: pool.now, policy: policy,
+            retrievability: { id in
+                guard let scheduler = rankingScheduler, let prediction = self.queueStates[id]?.prediction,
+                      prediction.canRankReview else { self.reviewRankingFailureCount += 1; return nil }
+                let value = scheduler.retrievability(prediction, now: pool.now)
+                guard value.isFinite, (0...1).contains(value) else { self.reviewRankingFailureCount += 1; return nil }
+                return value
+            })
+        guard !available.isEmpty else {
+            if pool.response == .ordering { throw StudyError.noOrderingCards }
+            throw StudyError.noAvailableCards
         }
-        try start(mode: mode, scope: originalScope, answerLimit: limit, responseMode: progress?.responseMode ?? .cardDefault, policy: progress?.reviewOrderPolicy ?? .traditional, now: now)
+        if let preferredCardID {
+            guard available.contains(preferredCardID) else { throw StudyError.noAvailableCards }
+            // A widget's card must be in the frozen set even if it's outside the cap.
+            if mode == .review {
+                available.removeAll { $0 == preferredCardID }
+                available.insert(preferredCardID, at: 0)
+            }
+        }
+        // Only now replace the draft. All changes, including its old Undo, live
+        // in one transaction and roll back together on a failed first card/save.
+        if let existing = try session() { context.delete(existing) }
+        try setScopeInTransaction(pool.scope)
+        let draft = SessionDraft(mode: mode, now: pool.now)
+        context.insert(draft)
+        var saved = try options()
+        let setCount = limit == 0 ? available.count : min(limit, available.count)
+        saved.activeSessionProgress = StudySessionProgressSnapshot(
+            startSequence: try lastReviewSequence(), answerLimit: mode == .review ? setCount : limit, responseMode: pool.response,
+            initialEligibleCount: available.count, reviewOrderPolicy: policy,
+            reviewOrder: mode == .review ? Array(available.prefix(setCount)) : (policy == .forgettingRisk ? available : nil),
+            reviewSetLimit: mode == .review ? limit : nil, customStudy: customStudy,
+            followsRecommendation: followsRecommendation ? true : nil)
+        try writeOptionsInTransaction(saved)
+        try selectCard(preferredCardID ?? available.first, draft: draft, now: pool.now)
+    }
+
+    private func continuation(_ pool: SessionPool, mode: StudyMode, options: StudyOptions,
+                              counts: HomeCounts, customIDs: [UUID]?) throws -> StudyContinuation? {
+        let saved = options.activeSessionProgress
+        let limit = saved?.reviewSetLimit ?? saved?.answerLimit ?? options.sessionAnswerLimit ?? 20
+        let recommended = saved?.followsRecommendation == true && mode != .mixed && saved?.customStudy == nil
+        let nextMode: StudyMode = recommended ? (counts.due > 0 ? .review : .new) : mode
+        let count: Int
+        switch nextMode {
+        case .review: count = customIDs?.count ?? counts.due
+        case .new: count = counts.newRemaining
+        case .mixed: count = counts.due + counts.newRemaining
+        }
+        guard count > 0, let sessionID = try activitySessionID() else { return nil }
+        let recommendation = HomeRecommendation(mode: nextMode, cardCount: count, answerLimit: limit,
+                                                medianAnswerSeconds: nil, scope: pool.scope, responseMode: pool.response)
+        return StudyContinuation(sessionID: sessionID, mode: nextMode, count: recommendation.estimatedAnswers,
+                                 limit: limit, policy: recommended ? recommendation.policy : (saved?.reviewOrderPolicy ?? .traditional),
+                                 custom: customIDs != nil)
+    }
+
+    @discardableResult
+    func startAnotherSession(now: Date, expecting expected: StudyContinuation? = nil) throws -> ReviewPresentation {
+        try transaction {
+            guard let draft = try session(), draft.cardID == nil,
+                  let mode = StudyMode(rawValue: draft.mode) else { throw StudyError.noSession }
+            let originalScope = try scope(), current = try options()
+            guard current.customPractice == nil, try normalizedScope(originalScope) == originalScope else {
+                throw StudyError.continuationChanged
+            }
+            let saved = current.activeSessionProgress
+            let pool = try sessionPool(scope: originalScope, response: saved?.responseMode ?? .cardDefault, now: now)
+            let counts = ReviewQueueBuilder(calendar: calendar).counts(cards: pool.eligible, logs: pool.logs, settings: pool.settings, now: now)
+            let customIDs = try saved?.customStudy.map { try customStudyPreview($0, now: now).cardIDs }
+            guard let next = try continuation(pool, mode: mode, options: current, counts: counts, customIDs: customIDs),
+                  expected == nil || expected == next else { throw StudyError.continuationChanged }
+            try activateSession(pool, mode: next.mode, limit: next.limit, policy: next.policy, customStudy: saved?.customStudy, customIDs: customIDs,
+                                followsRecommendation: saved?.followsRecommendation == true && mode != .mixed && saved?.customStudy == nil)
+            guard let display = try presentation(now: now, cards: pool.cards), display.card != nil else {
+                throw StudyError.noAvailableCards
+            }
+            return display
+        }
     }
 
     func completeSession(now: Date) throws {
@@ -765,12 +819,12 @@ final class StudyRepository {
     }
     // Home refresh is read-only until this session actually has a next card.
     @discardableResult
-    func advanceWaitingSession(now: Date, cards: [QueueCard]? = nil) throws -> Bool {
+    func advanceWaitingSession(now: Date, cards: [QueueCard]? = nil, active: Bool = false) throws -> Bool {
         guard let draft = try session(), draft.cardID == nil,
               let id = try nextCardIDs(draft: draft, now: now, cards: cards).first else { return false }
         try transaction {
             try selectCard(id, draft: draft, now: now)
-            draft.activeSince = nil
+            if !active { draft.activeSince = nil }
         }
         return true
     }
@@ -960,17 +1014,21 @@ final class StudyRepository {
         }
     }
 
-    func presentation(now: Date, cards: [QueueCard]? = nil) throws -> ReviewPresentation? {
+    func presentation(now: Date, cards: [QueueCard]? = nil, logs: [QueueLog]? = nil,
+                      includeContinuation: Bool = true) throws -> ReviewPresentation? {
         guard let draft = try session() else { return nil }
         let all = try cards ?? queueCards(), sessionScope = try scope()
-        let progress = try options().activeSessionProgress
+        let preferences = try options(), progress = preferences.activeSessionProgress
         let mode = StudyMode(rawValue: draft.mode) ?? .review
         let item = try draft.cardID.flatMap { id in
             try all.first(where: { $0.id == id })?.studyPaused == true ? nil : noteItems(cardID: id).first
         }
-        let short = try responseEligibleCards(scopedQueueCards(sessionScope, cards: all), mode: progress?.responseMode ?? .cardDefault).filter {
+        let scoped = try scopedQueueCards(sessionScope, cards: all)
+        let response = progress?.responseMode ?? .cardDefault
+        let eligible = try responseEligibleCards(scoped, mode: response)
+        let short = eligible.filter {
             !$0.suspended && !$0.isHidden(at: now) && ($0.state == "learning" || $0.state == "relearning") && $0.due > now
-                && (mode != .new || draft.touchedCardIDs.contains($0.id))
+                && (mode != .new || progress?.followsRecommendation == true || draft.touchedCardIDs.contains($0.id))
         }.map(\.due).min()
         let requested = ResponseMode(rawValue: draft.answerMode) ?? .mental
         let ordering = try item.flatMap { try orderingDraft(for: $0) }
@@ -979,44 +1037,69 @@ final class StudyRepository {
         } : nil
         let sessionAnswerProgress = try sessionProgress()
         let visibleAnswerTotal = sessionAnswerProgress.flatMap { $0.limit > 0 ? $0.limit : nil }
+        var state: ReviewEmptyState?
+        if item == nil {
+            let settings = try settings()
+            let pool = SessionPool(scope: sessionScope, response: response, cards: all, eligible: eligible, settings: settings,
+                                   logs: try logs ?? todayQueueLogs(cards: all, settings: settings, now: now), now: now)
+            let counts = ReviewQueueBuilder(calendar: calendar).counts(cards: eligible, logs: pool.logs, settings: settings, now: now)
+            var empty = emptyState(draft: draft, mode: mode, short: short, pool: pool, counts: counts,
+                                   hasScopedCards: !scoped.isEmpty, sessionCount: sessionAnswerProgress,
+                                   fixedReviewSet: progress?.reviewSetLimit != nil)
+            if includeContinuation, draft.cardID == nil, empty.reason != .retry {
+                let customIDs = try progress?.customStudy.map { try customStudyPreview($0, now: now).cardIDs }
+                empty.continuation = try continuation(pool, mode: mode, options: preferences, counts: counts, customIDs: customIDs)
+                let day = StudyDay(calendar: calendar, startHour: settings.dayStartHour).interval(containing: now)
+                let nextDue = eligible.lazy.filter {
+                    !$0.suspended && !$0.isHidden(at: now) && $0.state != "new" && $0.due > now
+                }.map(\.due).min()
+                empty.nextRefresh = min(nextDue ?? day.end, day.end)
+                if empty.continuation == nil, progress?.customStudy == nil,
+                   mode != .review || progress?.followsRecommendation == true,
+                   counts.eligibleNew > 0 && counts.newRemaining == 0 {
+                    let used = Set(pool.logs.filter { $0.wasNew && day.start <= $0.reviewedAt && $0.reviewedAt < day.end }.map(\.cardID)).count
+                    empty.deckLimitReached = used < settings.dailyNewLimit
+                    if !empty.suggestsSettings {
+                        empty.suggestsSettings = true
+                        empty.message += empty.deckLimitReached ? "デッキまたは親デッキの新規上限に達しました。" : "今日の新規上限（\(settings.dailyNewLimit)枚）に達しました。"
+                    }
+                }
+            }
+            state = empty
+        }
         return ReviewPresentation(card: item, scope: sessionScope, isCustomStudy: progress?.customStudy != nil, mode: mode,
                                   responseMode: requested == .ordering && reason != nil ? .mental : requested,
                                   typedDraft: draft.typedDraft, answerRevealed: draft.answerRevealed,
                                   canUndo: draft.undoLogID != nil, nextShortDue: short,
                                   ordering: ordering, orderingUnavailable: reason,
-                                  emptyState: item == nil ? try emptyState(draft: draft, mode: mode, short: short, now: now, all: all) : nil,
+                                  emptyState: state,
                                   sessionProgress: sessionAnswerProgress, visibleAnswerTotal: visibleAnswerTotal,
                                   sessionProgressUsesCards: progress?.reviewSetLimit != nil)
     }
-    private func emptyState(draft: SessionDraft, mode: StudyMode, short: Date?, now: Date, all: [QueueCard]) throws -> ReviewEmptyState {
-        let sessionCount = try sessionProgress()
-        let fixedReviewSet = try options().activeSessionProgress?.reviewSetLimit != nil
+    private func emptyState(draft: SessionDraft, mode: StudyMode, short: Date?, pool: SessionPool, counts: HomeCounts,
+                            hasScopedCards: Bool, sessionCount: SessionAnswerProgress?, fixedReviewSet: Bool) -> ReviewEmptyState {
         if let progress = sessionCount, progress.isComplete {
             let title = fixedReviewSet ? "今回の\(progress.limit)枚を完了しました" : "上限の\(progress.limit)回答に達しました"
             return ReviewEmptyState(reason: .complete, title: title,
-                                    message: "今回の対象への回答を終えました。復習予定は保存されています。短期復習は期限到来後の次の学習で出題されます。")
+                                    message: "復習予定は保存されています。")
         }
         if fixedReviewSet {
             return ReviewEmptyState(reason: .complete, title: "今回はここまで",
                                     message: "\(sessionCount?.answered ?? 0)枚の学習を終えました。開始時に選んだ残りのカードは現在出題できません。復習予定は保存されています。")
         }
-        let scoped = try scopedQueueCards(scope(), cards: all)
-        let response = try options().activeSessionProgress?.responseMode ?? .cardDefault
-        let cards = try responseEligibleCards(scoped, mode: response), settings = try settings()
-        let logs = try todayQueueLogs(cards: all, settings: settings, now: now)
+        let cards = pool.eligible, logs = pool.logs, settings = pool.settings, now = pool.now
         let builder = ReviewQueueBuilder(calendar: calendar)
-        let counts = builder.counts(cards: cards, logs: logs, settings: settings, now: now)
         let queue = builder.queue(cards: cards, logs: logs, settings: settings, mode: mode,
                                   touched: Set(draft.touchedCardIDs), reviewStreak: draft.reviewStreak, now: now)
         guard draft.cardID == nil, queue.isEmpty else {
             return ReviewEmptyState(reason: .retry, title: "出題を確認してください", message: "学習状態を再取得してください。", canRetry: true)
         }
-        if response == .ordering && cards.isEmpty && !scoped.isEmpty {
+        if pool.response == .ordering && cards.isEmpty && hasScopedCards {
             return ReviewEmptyState(reason: .noTargets, title: "並び替えに対応するカードがありません",
                                     message: "英文の一問一答・記述式カードが対象です。ホームの「1回の学習」で回答形式を変更するか、学習対象を変更してください。", suggestsScopeChange: true)
         }
         let limit = mode != .review && counts.eligibleNew > 0 && counts.newRemaining == 0
-        let global = builder.counts(cards: all, logs: logs, settings: settings, now: now)
+        let global = builder.counts(cards: pool.cards, logs: logs, settings: settings, now: now)
         let day = StudyDay(calendar: calendar, startHour: settings.dayStartHour).interval(containing: now)
         let globalUsed = Set(logs.filter { $0.wasNew && $0.reviewedAt >= day.start && $0.reviewedAt < day.end }.map(\.cardID)).count
         let capMessage = counts.eligibleNew > 0 && globalUsed < settings.dailyNewLimit ? "デッキまたは親デッキの新規上限に達しました。ライブラリのデッキ行の「…」→「デッキを編集」で確認できます。" : "今日の新規学習は上限（\(settings.dailyNewLimit)枚）に達しました。設定 > 学習で変更できます。"

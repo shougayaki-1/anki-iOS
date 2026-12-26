@@ -279,12 +279,36 @@ struct SessionAnswerProgress: Equatable {
     var isComplete: Bool { limit > 0 && answered >= limit }
 }
 
+struct StudyContinuation: Equatable {
+    let sessionID: String
+    let mode: StudyMode
+    let count: Int
+    let limit: Int
+    let policy: ReviewOrderPolicy
+    let custom: Bool
+
+    var title: String {
+        switch mode {
+        case .review: return custom ? "続ける（カスタム復習\(count)枚）" : "続ける（復習\(count)枚）"
+        case .new: return "続ける（新規\(count)枚）"
+        case .mixed: return "続ける（復習＋新規）"
+        }
+    }
+    var detail: String {
+        if mode == .review { return "次の\(count)枚を1回ずつ復習します。" }
+        return limit == 0 ? "次の学習は回答上限なしです。" : "次の学習は再回答を含めて最大\(limit)回答です。"
+    }
+}
+
 struct ReviewEmptyState: Equatable {
     enum Reason: Equatable { case complete, waiting, reviewWaiting, modeExcluded, newLimit, noTargets, suspended, siblings, held, retry }
     let reason: Reason
     let title: String
-    let message: String
+    var message: String
+    var continuation: StudyContinuation?
+    var nextRefresh: Date?
     var suggestsSettings = false
+    var deckLimitReached = false
     var suggestsScopeChange = false
     var canRetry = false
 }
@@ -350,9 +374,10 @@ enum HomeStudyPresentation {
 }
 
 enum StudyError: LocalizedError {
-    case deckStudyPaused, reviewEditStructure, invalidContent, missingRecord, unsupportedContent, newLimitReached, cannotUndo, noSession, noAvailableCards, noOrderingCards
+    case continuationChanged, deckStudyPaused, reviewEditStructure, invalidContent, missingRecord, unsupportedContent, newLimitReached, cannotUndo, noSession, noAvailableCards, noOrderingCards
     var errorDescription: String? {
         switch self {
+        case .continuationChanged: return "学習対象が変わりました。現在の学習はそのままです。次の対象を確認してください。"
         case .deckStudyPaused: return "このデッキは学習を休止しています。回答下書きとUndoは保持しています。ライブラリのデッキ行の「…」から学習を再開してください。"
         case .reviewEditStructure: return "学習中はカード形式・生成枚数・穴埋め番号・マスクIDを変更できません。構造の変更は学習を中断してライブラリで行ってください。"
         case .invalidContent: return "問題文と解答を入力してください。"

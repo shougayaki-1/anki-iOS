@@ -67,12 +67,13 @@ struct ReviewView: View {
                 }
                 Button("閉じる", role: .cancel) { store.failure = nil }
             } message: { Text(store.failure ?? "") }
-            .task(id: store.review?.card == nil ? store.review?.nextShortDue : nil) {
-                guard store.review?.card == nil, let due = store.review?.nextShortDue else { return }
+            .task(id: scenePhase == .active ? store.review?.emptyState?.nextRefresh : nil) {
+                // Starting the next answer timer while backgrounded would count time away as study.
+                guard scenePhase == .active, let due = store.review?.emptyState?.nextRefresh else { return }
                 let delay = max(0, due.timeIntervalSince(store.clock()))
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 guard !Task.isCancelled else { return }
-                store.refreshQueue()
+                store.refreshSessionBoundary()
             }
         }.interactiveDismissDisabled()
             .background { GeometryReader { geometry in
@@ -186,7 +187,8 @@ struct ReviewView: View {
                     let total = review.visibleAnswerTotal ?? progress.limit
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline) {
-                            Text(review.sessionProgressHeadline)
+                            let completedTitle = review.sessionProgressUsesCards ? "今回の復習" : "今回の学習"
+                            Text(progress.isComplete ? completedTitle : review.sessionProgressHeadline)
                                 .font(.headline)
                                 .accessibilityIdentifier("remainingQuestions")
                             Spacer(minLength: 8)
@@ -246,18 +248,24 @@ struct ReviewView: View {
                     .frame(maxWidth: UIDevice.current.userInterfaceIdiom != .phone ? 760 : .infinity)
                     .frame(maxWidth: .infinity)
                     .background { ReviewFixedAreaGestureShield() }
-                } else if let review = store.review, review.card == nil {
-                    Button { invalidateSwipe(); if store.sessionStudyPaused { store.pause() } else { store.completeSession() } } label: {
-                        Text(store.sessionStudyPaused ? "下書きを保持してホームへ戻る" : review.emptyState?.reason == .waiting || review.sessionProgress.map { $0.limit > 0 && !$0.isComplete } == true ? "今回はここまで・ホームへ戻る" : "完了してホームへ")
-                            .font(.headline).multilineTextAlignment(.center)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, minHeight: 56)
-                            .contentShape(Rectangle())
+                } else if let review = store.review {
+                    BottomActionArea {
+                        if store.sessionStudyPaused {
+                            Button("下書きを保持してホームへ戻る") { invalidateSwipe(); store.pause() }
+                                .buttonStyle(PrimaryActionStyle()).accessibilityIdentifier("finishReview")
+                        } else if store.reviewRefreshFailed {
+                            Button("出題を再確認", action: store.refreshQueue)
+                                .buttonStyle(PrimaryActionStyle()).accessibilityIdentifier("refreshReviewQueue")
+                        } else if let next = review.emptyState?.continuation {
+                            Button(next.title) { invalidateSwipe(); store.startAnotherSession(next) }
+                                .buttonStyle(PrimaryActionStyle()).accessibilityIdentifier("startAnotherSession")
+                            Button("今日はここまで") { invalidateSwipe(); store.completeSession() }
+                                .buttonStyle(SecondaryActionStyle()).accessibilityIdentifier("finishReview")
+                        } else {
+                            Button("今日はここまで") { invalidateSwipe(); store.completeSession() }
+                                .buttonStyle(PrimaryActionStyle()).accessibilityIdentifier("finishReview")
+                        }
                     }
-                    .buttonStyle(PrimaryActionStyle(capsule: true))
-                    .accessibilityIdentifier("finishReview")
-                    .padding(.horizontal, 24).padding(.vertical, 16)
-                    .background(Color(uiColor: .systemBackground))
                     .background { ReviewFixedAreaGestureShield() }
                 }
             }
@@ -916,29 +924,30 @@ private struct ReviewEmptyStateView: View {
         VStack(spacing: 20) {
             Text(state?.title ?? "学習状態を確認できません").font(.title2.bold())
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier("reviewEmptyTitle")
-            Text(state?.message ?? "出題を再確認してください。")
-            if let nextShortDue {
-                Text("次の短期復習: \(nextShortDue.formatted(date: .omitted, time: .shortened))")
-                    .accessibilityIdentifier("reviewNextShortDue")
+            if let next = state?.continuation {
+                Text(next.detail)
+            } else {
+                Text(state?.message ?? "出題を再確認してください。")
+                if let nextShortDue {
+                    Text("次の短期復習は\(nextShortDue.formatted(date: .omitted, time: .shortened))です。")
+                        .accessibilityIdentifier("reviewNextShortDue")
+                }
             }
-            if canFinish {
-                Text("終了後は、このセッションのUndoは使えません。評価と復習予定は保存されています。中断して保存する場合は上部の「閉じる」を使います。")
+            if canFinish && store.review?.canUndo == true {
+                Text(state?.continuation != nil
+                     ? "次の学習に進むか終了すると、直前の評価は取り消せなくなります。"
+                     : "終了すると直前の評価は取り消せません。「閉じる」で中断できます。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            if canFinish, state?.reason == .complete {
-                Button("同じ設定で次の学習を始める",
-                       action: store.startAnotherSession)
-                    .accessibilityIdentifier("startAnotherSession")
-                Text("出題候補がない場合は、このセッションと最後のUndoを保持します。")
-                    .font(.footnote).foregroundStyle(.secondary)
+            if let state, state.continuation == nil, state.suggestsSettings {
+                Button(state.deckLimitReached ? "終了してデッキの上限を確認" : "終了して新規上限を変更") {
+                    store.completeSession(destination: state.deckLimitReached ? 1 : 3)
+                }.buttonStyle(SecondaryActionStyle())
             }
-            if state?.suggestsSettings == true {
-                Button("終了して設定 > 学習へ") { store.completeSession(destination: 3) }
-            }
-            if state?.suggestsScopeChange == true {
+            if state?.continuation == nil, state?.suggestsScopeChange == true {
                 Text("ホームに戻ると学習対象を変更できます。停止の解除はライブラリで行えます。")
             }
-            if state?.canRetry == true || state == nil {
+            if state?.continuation == nil, state?.canRetry == true {
                 Button("出題を再確認", action: store.refreshQueue).accessibilityIdentifier("refreshReviewQueue")
             }
         }.frame(maxWidth: .infinity)

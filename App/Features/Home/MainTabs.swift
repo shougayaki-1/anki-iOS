@@ -452,7 +452,8 @@ struct ReviewHeroSection: View {
                     }
                 case .resumePractice:
                     Text("中断中のカスタム練習").font(.headline)
-                    Text("学習履歴や復習予定には反映しません。").font(.subheadline).foregroundStyle(.secondary)
+                    Text("学習履歴や復習予定には反映しません。途中で終了するには、ライブラリの「カスタム学習」を開いてください。")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 case let .waiting(next):
                     Text(action.title).font(.headline)
                     Text("次の短期復習は\(next.formatted(date: .omitted, time: .shortened))です。")
