@@ -608,6 +608,7 @@ struct LibraryResults {
 struct LibraryNoteRow: Identifiable {
     let card: LibraryCard
     let cardIDs: Set<UUID>
+    let suspendedCount: Int
     var id: UUID { card.noteID }
 }
 
@@ -639,7 +640,11 @@ struct LibraryTreeProjection {
             }
             groups[deck] = order.compactMap { id in
                 guard let cards = byNote[id], let first = cards.first else { return nil }
-                return LibraryNoteRow(card: first, cardIDs: Set(cards.map(\.id)))
+                // Adding the reverse later can put it first by creation date.
+                // Only prefer the front when it is part of this result.
+                let representative = cards.first { $0.variantKey == "basic:front" } ?? first
+                return LibraryNoteRow(card: representative, cardIDs: Set(cards.map(\.id)),
+                                      suspendedCount: cards.lazy.filter(\.isSuspended).count)
             }
         }
         notesByDeck = groups

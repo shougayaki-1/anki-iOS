@@ -1556,10 +1556,10 @@ extension StudyUITests {
         attach(app, "Issue38-generated-count-preview")
         app.buttons["closePreview"].tap()
         app.buttons["saveNote"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["noteSiblingPicker"].waitForExistence(timeout: 8))
         let state = app.descendants(matching: .any)["noteState"]
         scrollTo(state, app: app)
         XCTAssertTrue(app.staticTexts["未学習"].exists || state.label.contains("未学習") || (state.value as? String ?? "").contains("未学習"))
-        XCTAssertTrue(app.buttons["noteSiblingPicker"].exists)
         let suspension = app.switches["suspendNoteCard"]
         scrollTo(suspension, app: app)
         suspension.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -1569,13 +1569,14 @@ extension StudyUITests {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         scrollTo(total, app: app)
         XCTAssertTrue(total.label.contains("1ノート / 2枚"))
+        XCTAssertTrue(app.staticTexts["一問一答 · 1枚停止中"].waitForExistence(timeout: 5))
         let search = app.searchFields.firstMatch
         search.tap()
-        search.typeText("Counts question")
+        search.typeText("Counts question\n")
         XCTAssertTrue(app.staticTexts["libraryFilteredCounts"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["libraryFilteredCounts"].label.contains("1ノート / 2枚"))
-        if app.buttons["キャンセル"].exists { app.buttons["キャンセル"].tap() }
-        app.staticTexts["Counts question"].firstMatch.tap()
+        let result = app.staticTexts["Counts question"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5)); result.tap()
         let delete = app.buttons["deleteNote"]
         scrollTo(delete, app: app)
         XCTAssertTrue(delete.label.contains("カード2枚"))
