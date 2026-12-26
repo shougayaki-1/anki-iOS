@@ -474,9 +474,12 @@ final class StudyUITests: XCTestCase {
     }
 
     func testDeckLearningOverrideSavesAndSurvivesRelaunch() {
-        let app = app()
+        let app = XCUIApplication()
+        app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-daily-widget"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["ライブラリ"].waitForExistence(timeout: 15))
         app.tabBars.buttons["ライブラリ"].tap()
-        XCTAssertTrue(app.buttons["マイデッキの操作"].waitForExistence(timeout: 10))
+        scrollTo(app.buttons["マイデッキの操作"], app: app)
         app.buttons["マイデッキの操作"].tap(); app.buttons["デッキを編集"].tap()
         let limit = app.switches["新規上限を指定"]
         scrollTo(limit, app: app); limit.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -499,8 +502,10 @@ final class StudyUITests: XCTestCase {
         for value in ["80", "90", "97"] { editNumber(app, id: "deckRetention", text: value) }
         app.buttons["保存"].tap()
         XCTAssertTrue(app.buttons["マイデッキの操作"].waitForExistence(timeout: 5))
+        app.launchArguments.removeAll { $0 == "-study-test-daily-widget" }
         app.terminate(); app.launch()
         app.tabBars.buttons["ライブラリ"].tap()
+        scrollTo(app.buttons["マイデッキの操作"], app: app)
         app.buttons["マイデッキの操作"].tap(); app.buttons["デッキを編集"].tap()
         XCTAssertEqual(app.switches["新規上限を指定"].value as? String, "1")
         XCTAssertEqual(app.switches["目標保持率を指定"].value as? String, "1")
