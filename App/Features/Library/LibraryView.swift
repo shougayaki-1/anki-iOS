@@ -309,7 +309,7 @@ struct LibraryView: View {
             .sheet(isPresented: $bulkEditing, onDismiss: {
                 if bulkCommitted { selection.removeAll(); editMode = .inactive }
             }) {
-                BulkManagementView(store: store, selection: selection, didCommit: { bulkCommitted = true }) { committed in
+                BulkManagementView(store: store, selection: $selection, didCommit: { bulkCommitted = true }) { committed in
                     if committed { selection.removeAll(); editMode = .inactive }
                     bulkEditing = false
                 }
@@ -698,7 +698,7 @@ private enum BulkOperation: String, CaseIterable {
 
 private struct BulkManagementView: View {
     @Bindable var store: StudyStore
-    let selection: Set<UUID>
+    @Binding var selection: Set<UUID>
     let didCommit: () -> Void
     let close: (Bool) -> Void
     @State private var operation = BulkOperation.move
@@ -785,6 +785,10 @@ private struct BulkManagementView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("閉じる") { close(result != nil) }.disabled(checkpointWorking).accessibilityIdentifier("closeBulkManagement") }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完了") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }.accessibilityIdentifier("dismissBulkKeyboard") }
             }
+            .onChange(of: selection) { _, _ in
+                confirmDelete = false
+                preview = nil
+            }
             .onChange(of: operation) { _, _ in preview = nil }
             .onChange(of: destination) { _, _ in preview = nil }
             .onChange(of: tagText) { _, _ in preview = nil }
@@ -803,13 +807,23 @@ private struct BulkManagementView: View {
         do { preview = try store.repository.previewBulkEdit(cardIDs: selection, action: action) }
         catch { preview = nil; failure = error.localizedDescription }
     }
+    private func matchesSelection(_ value: BulkEditPreview) -> Bool {
+        guard selection == value.selection, preview?.selection == value.selection else {
+            preview = nil
+            failure = "選択対象が変わりました。もう一度プレビューを確認してください。"
+            return false
+        }
+        return true
+    }
     private func commit(_ value: BulkEditPreview) {
-        guard result == nil, !checkpointWorking else { return }
+        guard result == nil, !checkpointWorking, matchesSelection(value) else { return }
         checkpointWorking = true
         Task {
             defer { checkpointWorking = false }
             do { try await store.createRestorePoint("ライブラリの一括操作") }
             catch { failure = error.localizedDescription; return }
+            // The restore point can suspend while the library refreshes its selection.
+            guard matchesSelection(value) else { return }
             let targetName = operation == .move ? store.decks.first(where: { $0.id == destination })?.name : nil
             var receipt: BulkEditResult?
             let refreshed = store.perform { receipt = try store.repository.applyBulkEdit(value, now: store.clock()) }
@@ -1195,15 +1209,15 @@ struct AdvancedLibrarySearchView: View {
         .task {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                if scenePhase == .active { refresh += 1 }
+                if scenePhase == .active && !bulk { refresh += 1 }
             }
         }
         .onChange(of: preferences.current) { _, _ in selection.removeAll() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { refresh += 1 } }
+        .onChange(of: scenePhase) { _, phase in if phase == .active && !bulk { refresh += 1 } }
         .onDisappear { if restored { persist() } }
         .sheet(isPresented: $filters) { filterSheet }
-        .sheet(isPresented: $bulk) {
-            BulkManagementView(store: store, selection: selection, didCommit: { selection.removeAll(); refresh += 1 }) { _ in bulk = false }
+        .sheet(isPresented: $bulk, onDismiss: { refresh += 1 }) {
+            BulkManagementView(store: store, selection: $selection, didCommit: { selection.removeAll() }) { _ in bulk = false }
         }
         .sheet(item: $practice) { session in
             WeakPracticeView(store: store, initial: session, conditions: "詳細検索の結果 \(results.cardCount)枚・練習のみ", customSearch: true)
