@@ -50,7 +50,8 @@ struct ReviewQueueBuilder {
     // Tie-breaking can be injected to keep tests deterministic.
     var shuffled: ([QueueCard]) -> [QueueCard] = { $0.shuffled() }
 
-    private func freshCards(_ cards: [QueueCard], today: [QueueLog], limit: Int = .max) -> [QueueCard] {
+    private func freshCards(_ cards: [QueueCard], today: [QueueLog], limit: Int = .max,
+                            onBlocked: ((UUID) -> Void)? = nil) -> [QueueCard] {
         let probe = PerformanceProbe.begin("Queue.freshCards")
         defer { PerformanceProbe.end(probe) }
         guard limit > 0 else { return [] }
@@ -76,6 +77,15 @@ struct ReviewQueueBuilder {
             selected.append(card)
             for key in card.deckLimits.keys { consumed[key, default: 0] += 1 }
             if selected.count == limit { break }
+        }
+        // Only explain a completely blocked selection. Use the same eligible
+        // cards and distinct daily usage as the queue, including parent quotas.
+        if selected.isEmpty, let onBlocked {
+            for card in fresh {
+                for (id, cap) in card.deckLimits where used[id, default: []].count >= cap {
+                    onBlocked(id)
+                }
+            }
         }
         return selected
     }
@@ -105,8 +115,9 @@ struct ReviewQueueBuilder {
             return answered.count == 1 && answered.contains(card.id)
         }
         let fresh: Int
+        var limitingDeckIDs: Set<UUID> = []
         if available.contains(where: { $0.state == "new" && !$0.deckLimits.isEmpty }) {
-            fresh = freshCards(available, today: today).count
+            fresh = freshCards(available, today: today) { limitingDeckIDs.insert($0) }.count
         } else {
             // Counting unconstrained new cards needs neither ordering nor allocation.
             fresh = available.reduce(0) { $0 + ($1.state == "new" ? 1 : 0) }
@@ -115,7 +126,8 @@ struct ReviewQueueBuilder {
             due: available.filter { $0.state != "new" && $0.due <= now }.count,
             totalNew: cards.filter { !$0.suspended && $0.state == "new" }.count, newRemaining: min(fresh, max(0, settings.dailyNewLimit - used)),
             learnedToday: Set(today.map(\.cardID)).count, answerCount: today.count, eligibleNew: available.filter { $0.state == "new" }.count,
-            suspendedNew: cards.filter { $0.suspended && $0.state == "new" }.count
+            suspendedNew: cards.filter { $0.suspended && $0.state == "new" }.count,
+            limitingDeckIDs: used < settings.dailyNewLimit ? limitingDeckIDs : []
         )
     }
 

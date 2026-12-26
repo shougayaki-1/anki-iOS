@@ -414,6 +414,7 @@ final class QualityUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["設定"].waitForExistence(timeout: 15)); app.tabBars.buttons["設定"].tap()
         attach(app, name: "Issue5-largest-settings-top")
+        app.buttons["settingsAppearance"].tap()
         scrollTo(app.switches["reviewGesturesToggle"], app: app)
         attach(app, name: "Issue5-largest-settings-controls")
         let size = app.buttons["reviewTextSize"]

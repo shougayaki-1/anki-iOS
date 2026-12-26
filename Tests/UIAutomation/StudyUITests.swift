@@ -40,6 +40,7 @@ final class StudyUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "今回 1 / 5枚")
         app.buttons["pauseStudy"].tap()
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsNotifications"].tap()
         let toggle = app.switches["liveActivityEnabled"]
         if !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
@@ -820,6 +821,7 @@ final class StudyUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["設定"].waitForExistence(timeout: 15))
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsPace"].tap()
         editNumber(app, id: "dailyNewLimit", text: "200")
         XCTAssertTrue((app.textFields["dailyNewLimit"].value as? String)?.contains("200") == true)
         XCTAssertEqual(app.textFields["dailyNewLimit"].label, "1日の新規上限")
@@ -830,6 +832,7 @@ final class StudyUITests: XCTestCase {
         let app = app()
         XCTAssertTrue(app.tabBars.buttons["設定"].waitForExistence(timeout: 15))
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsPace"].tap()
         for value in ["200", "10", "0", "500"] {
             editNumber(app, id: "dailyNewLimit", text: value)
             XCTAssertTrue((app.textFields["dailyNewLimit"].value as? String)?.contains(value) == true)
@@ -849,10 +852,13 @@ final class StudyUITests: XCTestCase {
         waitForExpectations(timeout: 5)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap(); XCTAssertTrue((app.textFields["dailyGoal"].value as? String)?.contains("500") == true)
         for value in ["0", "23"] { editNumber(app, id: "dayStartHour", text: value) }
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["settingsReview"].tap()
         for value in ["80", "90", "97"] { editNumber(app, id: "desiredRetention", text: value) }
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["設定"].waitForExistence(timeout: 15))
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsPace"].tap()
         XCTAssertTrue((app.textFields["dailyNewLimit"].value as? String)?.contains("500") == true)
         XCTAssertTrue((app.textFields["dailyGoal"].value as? String)?.contains("500") == true)
         let field = app.textFields["dayStartHour"]
@@ -865,9 +871,11 @@ final class StudyUITests: XCTestCase {
     }
 
     func testNewLimitNavigationRefreshAndRelaunch() {
-        let app = app()
-        create(app, question: "Limit question", answer: "Limit answer")
+        let app = XCUIApplication()
+        app.launchArguments = ["-study-test-store", UUID().uuidString, "-study-test-daily-widget"]
+        app.launch()
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsPace"].tap()
         let limit = app.textFields["dailyNewLimit"]
         XCTAssertTrue(limit.waitForExistence(timeout: 5))
         editNumber(app, id: "dailyNewLimit", text: "0")
@@ -878,7 +886,7 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["newLimitRemaining"].label.contains("1枚"))
         attach(app, "Issue36-limit-reached")
         change.tap()
-        XCTAssertTrue(app.navigationBars["学習設定"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["学習ペース"].waitForExistence(timeout: 5))
         editNumber(app, id: "dailyNewLimit", text: "1")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["startRecommended"].waitForExistence(timeout: 5))
@@ -1101,6 +1109,7 @@ final class StudyUITests: XCTestCase {
     func testOptimizationInsufficientHistoryDoesNotChangeSettings() {
         let app = app()
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsReview"].tap()
         let open = app.buttons["openFSRSOptimization"]
         scrollTo(open, app: app); open.tap()
         XCTAssertTrue(app.staticTexts["optimizationStatus"].waitForExistence(timeout: 5))
@@ -1110,7 +1119,8 @@ final class StudyUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["optimizationFailure"].label.contains("400件"))
         XCTAssertFalse(app.buttons["resetFSRSParameters"].isEnabled)
         app.terminate(); app.launch()
-        app.tabBars.buttons["設定"].tap(); scrollTo(open, app: app); open.tap()
+        app.tabBars.buttons["設定"].tap(); app.buttons["settingsReview"].tap()
+        scrollTo(open, app: app); open.tap()
         XCTAssertTrue(app.staticTexts["optimizationStatus"].label.contains("標準"))
     }
 
@@ -1227,6 +1237,7 @@ final class StudyUITests: XCTestCase {
         let app = app()
         create(app, question: "Appearance question", answer: "Appearance answer")
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsAppearance"].tap()
         let size = app.buttons["reviewTextSize"]
         scrollTo(size, app: app); size.tap(); app.buttons["特大"].tap()
         let image = app.buttons["reviewImageDisplay"]
@@ -1310,6 +1321,7 @@ final class StudyUITests: XCTestCase {
 
     private func enableReviewSwipes(_ app: XCUIApplication) {
         app.tabBars.buttons["設定"].tap()
+        app.buttons["settingsAppearance"].tap()
         let toggle = app.switches["reviewGesturesToggle"]
         scrollTo(toggle, app: app)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -1587,12 +1599,15 @@ extension StudyUITests {
         create(app, question: "History question", answer: "Stored model answer")
         create(app, question: "Next history question", answer: "Next model answer")
         app.tabBars.buttons["設定"].tap()
+        app.buttons["openBackup"].tap()
         let setting = app.buttons["typedAnswerSettings"]
         scrollTo(setting, app: app); setting.tap()
         let toggle = app.switches["typedAnswerSaveToggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5)); XCTAssertEqual(toggle.value as? String, "0")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, "1")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["閉じる"].tap()
         app.tabBars.buttons["ホーム"].tap(); app.buttons["startRecommended"].tap()
         app.segmentedControls.buttons["文字入力"].tap()
         let input = app.descendants(matching: .any)["typedAnswer"]

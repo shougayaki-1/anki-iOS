@@ -939,8 +939,13 @@ private struct ReviewEmptyStateView: View {
             }
             if let state, state.continuation == nil, state.suggestsSettings {
                 Button(state.deckLimitReached ? "終了してデッキの上限を確認" : "終了して新規上限を変更") {
-                    store.completeSession(destination: state.deckLimitReached ? 1 : 3)
-                }.buttonStyle(SecondaryActionStyle())
+                    store.completeSession(destination: 3)
+                    if !store.showingReview, store.selectedTab == 3 {
+                        store.settingsPath = [.newLimit(state.limitingDeckIDs)]
+                    }
+                }
+                .buttonStyle(SecondaryActionStyle())
+                .accessibilityIdentifier("reviewChangeNewLimit")
             }
             if state?.continuation == nil, state?.suggestsScopeChange == true {
                 Text("ホームに戻ると学習対象を変更できます。停止の解除はライブラリで行えます。")

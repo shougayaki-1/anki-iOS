@@ -11,6 +11,7 @@ struct MainTabs: View {
     @State private var widgetCard: WidgetCardRoute?
     @State private var widgetNotice: NoteSaveNotice?
     @State private var shortcutNotice: String?
+    @State private var editingSessionAnswerLimit = false
 
     @State private var celebrationDestination: CelebrationAction?
     @State private var sidebarDeck: UUID?
@@ -67,7 +68,7 @@ struct MainTabs: View {
                         case 1: LibraryView(store: store, shortcutDeck: $shortcutDeck, deckFilter: sidebarDeck)
                         case 2: StatisticsView(store: store)
                         case 3: SettingsView(store: store, probeContainer: probeContainer)
-                        default: HomeView(store: store)
+                        default: HomeView(store: store, editingSessionAnswerLimit: $editingSessionAnswerLimit)
                         }
                     }
                 }.navigationSplitViewStyle(.balanced)
@@ -76,7 +77,8 @@ struct MainTabs: View {
                     .id("\(store.selectedTab)-\(sidebarDeck?.uuidString ?? "all")")
             } else {
                 TabView(selection: $store.selectedTab) {
-                    HomeView(store: store).tabItem { Label("ホーム", systemImage: "house") }.tag(0)
+                    HomeView(store: store, editingSessionAnswerLimit: $editingSessionAnswerLimit)
+                        .tabItem { Label("ホーム", systemImage: "house") }.tag(0)
                     LibraryView(store: store, shortcutDeck: $shortcutDeck)
                         .tabItem { Label("ライブラリ", systemImage: "books.vertical") }.tag(1)
                     StatisticsView(store: store).tabItem { Label("記録", systemImage: "chart.bar") }.tag(2)
@@ -147,7 +149,7 @@ struct MainTabs: View {
         // One alert presenter avoids two .alert modifiers competing on TabView.
         .alert(Text(store.failure != nil ? "処理に失敗しました" : "ショートカット"),
                isPresented: Binding(
-                get: { !store.showingReview && (store.failure != nil || shortcutNotice != nil) },
+                get: { !store.showingReview && !editingSessionAnswerLimit && (store.failure != nil || shortcutNotice != nil) },
                 set: { if !$0 && !store.showingReview { store.failure = nil; shortcutNotice = nil } }
                )) {
             Button("閉じる", role: .cancel) { store.failure = nil; shortcutNotice = nil }
@@ -244,7 +246,7 @@ struct HomeView: View {
     @State private var editingScope = false
     @State private var adding = false
     @State private var showingHelp = false
-    @State private var editingSessionAnswerLimit = false
+    @Binding var editingSessionAnswerLimit: Bool
     @State private var showingPractice = false
     @Environment(\.scenePhase) private var scenePhase
 
@@ -273,7 +275,7 @@ struct HomeView: View {
                             .buttonStyle(PrimaryActionStyle()).accessibilityIdentifier("retryHome")
                     }
                 } else {
-                    DailyProgressSection(count: store.counts.learnedToday, goal: store.settings.dailyGoal)
+                    DailyProgressSection(store: store)
                     ReviewHeroSection(store: store, editScope: { editingScope = true },
                                       editSession: { editingSessionAnswerLimit = true }) {
                         switch store.homePrimaryAction {
@@ -299,6 +301,9 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("ホーム")
+            .navigationDestination(for: HomeLimitRoute.self) { route in
+                NewLimitDestination(store: store, deckIDs: route.deckIDs)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink { ExamPlansView(store: store) } label: { Label("試験・目標", systemImage: "calendar") }
@@ -322,6 +327,12 @@ struct HomeView: View {
                         }
                 }
                 .presentationDetents([.medium, .large])
+                .alert("1回の学習", isPresented: Binding(
+                    get: { store.failure != nil },
+                    set: { if !$0 { store.failure = nil } }
+                )) {
+                    Button("閉じる", role: .cancel) { store.failure = nil }
+                } message: { Text(store.failure ?? "") }
             }
             .sheet(isPresented: $showingPractice, onDismiss: { store.refreshHome() }) {
                 CustomPracticeView(store: store)
@@ -565,6 +576,10 @@ struct OtherStudyModesSection: View {
     }
 }
 
+private struct HomeLimitRoute: Hashable {
+    let deckIDs: Set<UUID>
+}
+
 private struct HomeNewLimitRows: View {
     let store: StudyStore
     var body: some View {
@@ -573,23 +588,30 @@ private struct HomeNewLimitRows: View {
         Text(store.newLimitRemainingMessage).font(.footnote)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("newLimitRemaining")
-        NavigationLink("新規学習の上限を変更") { StudySettingsView(store: store) }
+        NavigationLink(store.counts.limitingDeckIDs.isEmpty ? "新規学習の上限を変更" : "デッキの上限を確認",
+                       value: HomeLimitRoute(deckIDs: store.counts.limitingDeckIDs))
             .accessibilityIdentifier("changeNewLimit")
     }
 }
 
 struct DailyProgressSection: View {
-    let count: Int
-    let goal: Int?
+    let store: StudyStore
     var body: some View {
+        let count = store.counts.learnedToday
         Section {
-            if let goal, goal > 0 {
-                ProgressView(value: Double(min(goal, count)), total: Double(goal)) {
-                    Text(HomeStudyPresentation.dailyProgress(count: count, goal: goal))
-                }.accessibilityIdentifier("goalProgress")
-                    .accessibilityLabel("今日の学習、全デッキ、ユニークカード")
-                    .accessibilityValue("\(count)枚、目標\(goal)枚")
-            } else { Text(HomeStudyPresentation.dailyProgress(count: count, goal: nil)) }
+            NavigationLink {
+                StudySettingsView(store: store)
+            } label: {
+                if let goal = store.settings.dailyGoal, goal > 0 {
+                    ProgressView(value: Double(min(goal, count)), total: Double(goal)) {
+                        Text(HomeStudyPresentation.dailyProgress(count: count, goal: goal))
+                    }.accessibilityIdentifier("goalProgress")
+                        .accessibilityLabel("今日の学習、全デッキ、ユニークカード")
+                        .accessibilityValue("\(count)枚、目標\(goal)枚")
+                } else { Text(HomeStudyPresentation.dailyProgress(count: count, goal: nil)) }
+            }
+            .accessibilityHint("学習ペースを変更します")
+            .accessibilityIdentifier("homePace")
         } header: { Text("今日の学習（全デッキ）").foregroundStyle(Color("SecondaryText")) }
     }
 }
